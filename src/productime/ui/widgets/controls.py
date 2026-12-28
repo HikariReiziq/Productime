@@ -427,8 +427,8 @@ class SettingRow(Gtk.Button):
 def bind_escape(dialog: Gtk.Widget) -> None:
     """Bind Escape explicitly so every dialog and editor page closes the same, verifiable way."""
 
-    def close(*_args) -> bool:
-        dialog.close()
+    def close(widget, *_args) -> bool:
+        widget.close()
         return True
 
     shortcuts = Gtk.ShortcutController()

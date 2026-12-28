@@ -79,16 +79,16 @@ class PioBadge(Gtk.DrawingArea):
         )
         self.kind = kind
         self.progress = 1
-        self.set_draw_func(self._draw)
+        self.set_draw_func(PioBadge._draw)
         if animate:
             self.motion = Transition(self)
-            self.connect("map", lambda *_: self.motion.play(700, self._step))
+            self.connect("map", lambda badge: badge.motion.play(700, badge._step))
 
     def _step(self, progress):
         self.progress = progress
         self.queue_draw()
 
-    def _draw(self, area, cr, w, h):
+    def _draw(self, cr, w, h):
         t = self.progress
         if self.kind == "batch":
             lift = sin(pi * t)

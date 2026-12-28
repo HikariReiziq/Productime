@@ -1,6 +1,7 @@
 """Native GTK 4 application tests: real window, real widgets, real GStreamer pipelines."""
 
 import csv
+import gc
 import json
 import os
 import re
@@ -11,6 +12,7 @@ import sys
 import tempfile
 import time
 import unittest
+import weakref
 from dataclasses import replace
 from pathlib import Path
 from unittest import mock
@@ -1090,6 +1092,17 @@ class TargetFlowTests(GtkAppTestCase):
         ok, quit_bounds = gate.quit_button.compute_bounds(body)
         self.assertTrue(ok)
         self.assertGreater(quit_bounds.get_y(), max(tops))
+
+    def test_snoozing_releases_the_closed_gate_and_badge(self):
+        self.start_short_target(snooze_limit=None)
+        self.advance(60)
+        gate = weakref.ref(self.window.alert_dialog)
+        badge = weakref.ref(gate().art)
+        self.click(gate().snooze_buttons[1])
+        pump(0.4)
+        gc.collect()
+        self.assertIsNone(gate())
+        self.assertIsNone(badge())
 
     def test_custom_snooze_minutes_extend_the_batch(self):
         self.start_short_target(snooze_limit=None)
@@ -2755,6 +2768,15 @@ class SettingsTests(GtkAppTestCase):
 
 class WelcomeTests(GtkAppTestCase):
     show_welcome = True
+
+    def test_skipping_releases_the_tour_and_badge(self):
+        tour = weakref.ref(self.window.welcome_dialog)
+        badge = weakref.ref(tour().pio)
+        self.click(tour().skip_button)
+        pump(0.2)
+        gc.collect()
+        self.assertIsNone(tour())
+        self.assertIsNone(badge())
 
     def test_an_alert_interrupts_the_tour_without_applying_settings(self):
         timer = self.repo.create_timer(timer_draft(duration_seconds=5))

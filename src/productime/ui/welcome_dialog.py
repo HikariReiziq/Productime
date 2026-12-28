@@ -1,6 +1,7 @@
 """A first-run tour anchored to the actual navigation buttons."""
 
 from math import pi
+from weakref import proxy
 
 import cairo
 from gi.repository import Adw, Gdk, Gtk
@@ -94,9 +95,11 @@ class WelcomeDialog(Gtk.Overlay):
 
         self.position = text_label("", "muted", "numeric")
         self.position.set_hexpand(True)
-        self.skip_button = make_button("Skip", "ghost", on_click=self.close)
-        self.back_button = make_button("Back", "secondary", on_click=lambda: self.go(-1))
-        self.next_button = make_button("Next", "primary", on_click=self._on_next)
+        # GTK owns the child callbacks. They must not keep the whole tour alive after removal.
+        tour = proxy(self)
+        self.skip_button = make_button("Skip", "ghost", on_click=lambda: tour.close())
+        self.back_button = make_button("Back", "secondary", on_click=lambda: tour.go(-1))
+        self.next_button = make_button("Next", "primary", on_click=lambda: tour._on_next())
         self.next_button.set_hexpand(True)
         self.pio = PioBadge("batch", 100, animate=True)
         self.pio.set_content_width(160)
@@ -153,9 +156,10 @@ class WelcomeDialog(Gtk.Overlay):
         self.add_controller(keys)
         self._update()
 
-    def _key(self, controller, key, code, state):
+    @staticmethod
+    def _key(controller, key, code, state):
         if key in (Gdk.KEY_Left, Gdk.KEY_Right):
-            self.go(1 if key == Gdk.KEY_Right else -1)
+            controller.get_widget().go(1 if key == Gdk.KEY_Right else -1)
             return True
         return False
 
@@ -242,6 +246,7 @@ class WelcomeDialog(Gtk.Overlay):
         window.welcome_dialog = None
         window.root.set_can_focus(True)
         window.root.set_can_target(True)
+        self.shade.set_draw_func(None)
         self.get_parent().remove_overlay(self)
         if self.previous_focus and self.previous_focus.get_mapped():
             self.previous_focus.grab_focus()

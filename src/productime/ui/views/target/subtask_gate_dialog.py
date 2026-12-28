@@ -1,5 +1,7 @@
 """Shown when a batch timer ends: the break only starts after the subtask is checked off."""
 
+from weakref import proxy
+
 from gi.repository import Gtk
 
 from ....domain.models import TARGET_SNOOZE_MINUTES
@@ -34,17 +36,18 @@ class SubtaskGateDialog(AppDialog):
         self.heading_label = text_label("", "alert-heading", xalign=0.5, wrap=True)
         self.prompt_label = text_label("", "secondary", xalign=0.5, wrap=True)
         self.prompt_label.set_justify(Gtk.Justification.CENTER)
+        gate = proxy(self)
         self.complete_button = make_button(
             "",
             "primary",
             "alert-primary",
-            on_click=self.complete,
+            on_click=lambda: gate.complete(),
             icon="object-select-symbolic",
         )
         self.complete_button.set_hexpand(True)
 
         self.snooze_buttons = {
-            minutes: make_button(f"{minutes} min", on_click=lambda m=minutes: self.snooze(m))
+            minutes: make_button(f"{minutes} min", on_click=lambda m=minutes: gate.snooze(m))
             for minutes in TARGET_SNOOZE_MINUTES
         }
         snooze_row = Gtk.Box(spacing=6, homogeneous=True)
@@ -54,14 +57,14 @@ class SubtaskGateDialog(AppDialog):
             button.set_hexpand(True)
             button.set_tooltip_text(f"Work {button.get_label()} more, then check off")
             snooze_row.append(button)
-        self.custom_button = make_button("Custom", "gate-custom", on_click=lambda: self._custom(True))
+        self.custom_button = make_button("Custom", "gate-custom", on_click=lambda: gate._custom(True))
         self.presets = hbox(6, snooze_row, self.custom_button)
         self.custom_back = icon_button(
             "go-previous-symbolic",
             "Back to presets",
             "ghost",
             "gate-back",
-            on_click=lambda: self._custom(False),
+            on_click=lambda: gate._custom(False),
         )
         self.minutes = Gtk.Entry(
             input_purpose=Gtk.InputPurpose.DIGITS,
@@ -71,9 +74,9 @@ class SubtaskGateDialog(AppDialog):
             xalign=0.5,
         )
         set_accessible_label(self.minutes, f"Extra minutes, 1 to {MAX_SNOOZE_MINUTES}")
-        self.minutes.connect("activate", lambda *_: self._add_time())
-        self.minutes.connect("changed", self._validate_minutes)
-        self.add_button = make_button("Add time", "secondary", on_click=self._add_time)
+        self.minutes.connect("activate", lambda *_: gate._add_time())
+        self.minutes.connect("changed", lambda entry: gate._validate_minutes(entry))
+        self.add_button = make_button("Add time", "secondary", on_click=lambda: gate._add_time())
         self.add_button.set_sensitive(False)
         self.custom_row = hbox(
             8, self.custom_back, self.minutes, text_label("min", "secondary"), self.add_button
@@ -89,7 +92,9 @@ class SubtaskGateDialog(AppDialog):
 
         self.error_label = text_label("", "error-text", wrap=True, xalign=0.5)
         self.error_label.set_visible(False)
-        self.quit_button = make_button("Quit Target", "ghost", "quiet-destructive", on_click=self.quit_target)
+        self.quit_button = make_button(
+            "Quit Target", "ghost", "quiet-destructive", on_click=lambda: gate.quit_target()
+        )
         self.quit_button.set_halign(Gtk.Align.CENTER)
 
         for child in (
