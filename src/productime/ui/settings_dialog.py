@@ -1,9 +1,12 @@
 """Settings: appearance, sound, notifications, background behaviour, data and backup, about."""
 
+import sqlite3
+
 from gi.repository import Adw, GObject, Gtk
 
+from ..db.history import bounds
 from ..paths import APP_NAME
-from ..services import desktop_integration
+from ..services import backup_service, desktop_integration
 from . import pio
 from .widgets.controls import bind_escape
 
@@ -188,9 +191,40 @@ class SettingsDialog(Adw.PreferencesDialog):
         self.folder_row.connect("activated", lambda _r: self._window.open_data_folder())
         self.history_row = Adw.ButtonRow(title="Clear History", start_icon_name="user-trash-symbolic")
         self.history_row.connect("activated", self._clear_history)
-        for row in (self.save_row, self.restore_row, self.folder_row, self.history_row):
+        self.export_row = self._report_export_row()
+        for row in (self.save_row, self.restore_row, self.export_row, self.folder_row, self.history_row):
             group.add(row)
         return group
+
+    def _report_export_row(self):
+        period, anchor = self._window.selected_report_period()
+        start, end, _ = bounds(period, anchor)
+        dates = f"{start:%d %b %Y}" if start == end else f"{start:%d %b %Y} to {end:%d %b %Y}"
+        span = str(start) if start == end else f"{start}_to_{end}"
+        export = _row(Adw.ExpanderRow, "Export report", f"{dates} · Set dates in Report")
+        export.add_prefix(Gtk.Image.new_from_icon_name("productime-report-symbolic"))
+        self.csv_row = _row(Adw.ActionRow, "Export CSV", "Open activity in a spreadsheet.")
+        self.json_row = _row(Adw.ActionRow, "Export JSON", "For analysis only. Use Save Backup for recovery.")
+        for row, kind in ((self.csv_row, "csv"), (self.json_row, "json")):
+            row.set_activatable(True)
+            row.add_suffix(Gtk.Image.new_from_icon_name("document-save-symbolic"))
+            row.connect("activated", self._export_report, kind, span, period, anchor)
+            export.add_row(row)
+        return export
+
+    def _export_report(self, _row, kind, span, period, anchor):
+        def save(path):
+            writer = backup_service.write_report_csv if kind == "csv" else backup_service.write_report_json
+            try:
+                writer(self._app.repo.report(period, anchor), path)
+            except (backup_service.BackupError, sqlite3.Error) as error:
+                self._window.show_error("Report could not be exported", str(error))
+                return
+            self.add_toast(Adw.Toast(use_markup=False, title=f"Report exported to {path.name}"))
+
+        self._app.file_chooser.save_file(
+            self._window, f"Export report as {kind.upper()}", f"productime-report-{span}.{kind}", save
+        )
 
     def _clear_history(self, _row):
         from .history_dialog import HistoryDialog

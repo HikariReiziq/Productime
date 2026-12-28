@@ -663,6 +663,12 @@ class ProductimeWindow(Adw.ApplicationWindow):
         if self.settings_dialog is dialog:
             self.settings_dialog = None
 
+    def selected_report_period(self):
+        view = self._views.get("report")
+        if view is None:
+            return "day", self.app.clock.now().date()
+        return view.period, view.anchor
+
     def open_welcome(self) -> None:
         if self.welcome_dialog or self.scheduler.current_alert():
             return

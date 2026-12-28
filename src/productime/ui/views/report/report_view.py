@@ -3,22 +3,18 @@
 from collections import Counter
 from datetime import date, timedelta
 from functools import partial
-from pathlib import Path
 
 from gi.repository import Gtk
 
 from ....domain.formatters import report_duration
 from ....domain.models import ReportSummary
 from ....domain.report_insights import ReportInsights
-from ....services import backup_service
-from ....services.backup_service import BackupError
 from ...motion import PioBadge, Transition
 from ...widgets.controls import (
     ChoiceGroup,
     clear_box,
     hbox,
     icon_button,
-    make_button,
     text_label,
     vbox,
     wrap_row,
@@ -54,15 +50,6 @@ class ReportView(Gtk.Box):
         self.period = "day"
         self.anchor: date = window.app.clock.now().date()
         self.report: ReportSummary | None = None
-
-        self.csv_button = make_button("Export CSV", "secondary", on_click=lambda: self.export("csv"))
-        self.json_button = make_button("Export JSON", "secondary", on_click=lambda: self.export("json"))
-        header = wrap_row(
-            text_label("My Productivity", "page-title"),
-            hbox(8, self.csv_button, self.json_button),
-            spacing=12,
-            spread=True,
-        )
 
         self.previous_button = icon_button(
             "go-previous-symbolic", "Previous period", on_click=lambda: self.step(-1)
@@ -173,7 +160,7 @@ class ReportView(Gtk.Box):
         self.states = ViewStates(
             vbox(16, self.overview, self.kpis, self.detail), noun="report", on_retry=self.reload
         )
-        self.append(header)
+        self.append(text_label("My Productivity", "page-title"))
         self.append(navigation)
         self.append(self.states)
 
@@ -564,25 +551,3 @@ class ReportView(Gtk.Box):
     def log_table(self) -> list[tuple[str, str, str, str, str]]:
         """Visible log rows as (time, title, origin, duration, status)."""
         return [line.values() for line in self.log_rows if isinstance(line, LogRow)]
-
-    def export(self, kind: str) -> None:
-        if self.report is None:
-            return
-        span = self.report.start_date
-        if self.report.end_date != self.report.start_date:
-            span += f"_to_{self.report.end_date}"
-        self.window.app.file_chooser.save_file(
-            self.window,
-            f"Export report as {kind.upper()}",
-            f"productime-report-{span}.{kind}",
-            lambda path: self.export_to(kind, path),
-        )
-
-    def export_to(self, kind: str, path: Path) -> None:
-        writer = backup_service.write_report_csv if kind == "csv" else backup_service.write_report_json
-        try:
-            writer(self.report, path)
-        except BackupError as error:
-            self.window.show_error("Report could not be exported", str(error))
-            return
-        self.window.toast(f"Report exported to {path.name}")

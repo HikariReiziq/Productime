@@ -95,8 +95,10 @@ flowchart TD
   and [Toggl Track](https://support.toggl.com/en-us/article/summary-report-1emjk2m/) informed
   the split between the period summary and expandable details.
 - Build 30 rows at a time. Reuse visible focus log widgets when switching periods and
-  preserve the loaded focus page during checkpoints. Export the complete report from the
-  model. The UI page size must never limit CSV or JSON.
+  preserve the loaded focus page during checkpoints. Keep exports in **Settings → Data and
+  Backup → Export report**. Show the last selected period, defaulting to today without
+  creating the Report view. Read the full period only after a destination is chosen.
+  The UI page size must never limit CSV or JSON.
 
 ## Clocks and recovery
 

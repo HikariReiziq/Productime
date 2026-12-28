@@ -137,3 +137,13 @@ The [maintainer notes](MEMORY.md) describe how to repeat the measurements.
 Two local runs each passed **484 tests** (148 unit, 180 integration and 156 GTK).
 The second used a clean extraction of the Fedora source archive. Updating the desktop
 launcher preserved the previous installation and the user database.
+
+## 29 December 2026 · Report header cleanup
+
+CSV and JSON exports moved to **Settings → Data and Backup → Export report**. The row
+shows the period selected in Report and defaults to today on a fresh launch. Report
+files are for analysis. **Save Backup** and **Restore Backup** still handle recovery.
+
+Both source and archive runs passed **487 tests** each. The new checks cover cancellation
+before reading any reports, exporting fresh data for a previously selected month and
+preserving an existing file if the database cannot be read.

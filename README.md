@@ -124,6 +124,7 @@ subtasks led to Pio's suggestion.
 | Was my estimate close? | **Estimation review** compares the full time spent on completed subtasks with their original estimates. Expand the summary to see individual differences. |
 | Where did I need more time? | **Extra focus time** separates extension requests from the time you used. In the example, three requests added 12 minutes of work. |
 | Where did the time go? | **Focus log** lists recorded work segments. **Timer activity** lists standalone countdowns separately. **Show more** loads the next 30 entries. |
+| How do I save this period? | Go to [Settings → Data and Backup](#data-backups-and-alarms) and expand **Export report** to choose CSV or JSON. |
 
 | Estimates and target details | Focus log and timer history |
 | --- | --- |
@@ -154,9 +155,6 @@ Productime shows numbers alone for one or two eligible completions. Starting wit
 it uses **Rarely on time** below 50%, **Sometimes on time** from 50% to below 80% and
 **Often on time** from 80% up. These labels describe how often you needed an extension.
 The app cannot measure the quality of your work.
-
-CSV and JSON exports include the entire selected period, including rows you have yet
-to expand. **Save Backup** creates a restorable copy of the app's data.
 
 </details>
 
@@ -207,10 +205,14 @@ The typing challenge accepts one character per key press.
 Productime stores data locally under `~/.local/share/productime/` or `$XDG_DATA_HOME/productime/`.
 In **Settings → Data and Backup** you can manage it without an account.
 
+- **Export report** saves a CSV spreadsheet or JSON file for analysis. Choose a period in
+  **Report**, then check the dates under **Export report**. The default is today until you
+  select a period. Both formats include all entries, even those behind **Show more**.
 - **Save Backup** writes a portable JSON file with activities, reports, settings and sound references.
   Keep your audio files separately. Local music paths and live countdowns stay on the device.
-- **Restore Backup** validates the file (up to 64 MiB) and shows a summary. Confirming stops
-  active sessions and replaces data. A valid empty backup can clear your activities. Productime
+- **Restore Backup** accepts JSON created by **Save Backup**. It validates the file (up to
+  64 MiB) and shows a summary. Confirming stops active sessions and replaces data.
+  A valid empty backup can clear your activities. Productime
   first saves one recovery copy at `recovery/before-restore.json`. If that fails, your data stays
   in place. Choose local focus songs again after restoring.
 - **Clear History** [previews the affected entries](docs/screenshots/v2/history.png) for a day,

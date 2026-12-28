@@ -2460,6 +2460,13 @@ class TimerFlowTests(GtkAppTestCase):
 
 
 class ReportAndBackupTests(GtkAppTestCase):
+    def open_report_exports(self):
+        settings = self.open_settings()
+        self.assertFalse(settings.export_row.get_expanded())
+        settings.export_row.set_expanded(True)
+        pump(0.3)
+        return settings
+
     def complete_one_subtask(self, **overrides):
         target = self.repo.create_target(short_target(**overrides))
         self.scheduler.start_target(target.id)
@@ -2496,8 +2503,13 @@ class ReportAndBackupTests(GtkAppTestCase):
         report = self.go("report")
         self.assertEqual(len(report.log_table()), 30)
         self.assertIsNone(report.timers.get_child())
-        report.export_to("json", self.tmp / "history.json")
-        report.export_to("csv", self.tmp / "history.csv")
+        settings = self.open_report_exports()
+        self.chooser.next_save = self.tmp / "history.json"
+        self.activate_row(settings.json_row)
+        self.chooser.next_save = self.tmp / "history.csv"
+        self.activate_row(settings.csv_row)
+        settings.close()
+        pump(0.3)
         self.assertEqual(len(json.loads((self.tmp / "history.json").read_text())["logs"]), 62)
         with (self.tmp / "history.csv").open(newline="") as exported:
             self.assertEqual(len(list(csv.reader(exported))), 63)
@@ -2594,15 +2606,19 @@ class ReportAndBackupTests(GtkAppTestCase):
         pump(0.3)
         self.assertEqual(report.task_value.get_text(), "1 / 2")
 
-    def test_report_exports_csv_and_json_and_neutralises_formula_cells(self):
+    def test_settings_exports_csv_and_json_and_neutralises_formula_cells(self):
         hostile = "=cmd|' /C calc'!A0"
         self.complete_one_subtask(subtask_titles=(hostile, "x"))
         report = self.go("report")
+        self.assertFalse(any(text_of(b).startswith(("Export", "Import")) for b in buttons_under(report)))
+        settings = self.open_report_exports()
+        self.assertIn("16 Nov 2026", settings.export_row.get_subtitle())
 
         self.chooser.next_save = self.tmp / "report.csv"
-        self.click(report.csv_button)
+        self.activate_row(settings.csv_row)
         self.chooser.next_save = self.tmp / "report.json"
-        self.click(report.json_button)
+        with mock.patch.object(settings, "add_toast", wraps=settings.add_toast) as toast:
+            self.activate_row(settings.json_row)
 
         self.assertEqual(
             self.chooser.requests[-2], ("save", "Export report as CSV", "productime-report-2026-11-16.csv")
@@ -2612,8 +2628,50 @@ class ReportAndBackupTests(GtkAppTestCase):
         self.assertEqual(rows[1][rows[0].index("Subtask")], "'" + hostile)
         self.assertEqual(rows[1][rows[0].index("Completed")], "yes")
         payload = json.loads((self.tmp / "report.json").read_text(encoding="utf-8"))
+        self.assertEqual(payload["format"], "productime-report")
         self.assertEqual((payload["task_completed"], payload["logs"][0]["title"]), (1, hostile))
-        self.assertEqual(self.window.last_toast, "Report exported to report.json")
+        self.assertEqual(toast.call_args.args[0].get_title(), "Report exported to report.json")
+
+    def test_settings_export_uses_last_period_and_reads_fresh_data(self):
+        report = self.go("report")
+        self.choose(report.period_group, "month")
+        self.click(report.previous_button)
+        pump(0.3)
+        self.go("today")
+        settings = self.open_report_exports()
+        self.assertIn("01 Oct 2026 to 31 Oct 2026", settings.export_row.get_subtitle())
+        when = self.clock.now().replace(month=10)
+        self.repo.add_focus_log(
+            source_type="timer",
+            title="Tea",
+            tag_label="",
+            started_at=when,
+            ended_at=when,
+            duration_seconds=60,
+            subtask_completed=False,
+        )
+        self.chooser.next_save = self.tmp / "month.json"
+        self.activate_row(settings.json_row)
+        self.assertEqual(self.chooser.requests[-1][-1], "productime-report-2026-10-01_to_2026-10-31.json")
+        payload = json.loads(self.chooser.next_save.read_text())
+        self.assertEqual((payload["period"], payload["timer_seconds"]), ("month", 60))
+
+    def test_settings_without_report_defaults_to_today_and_cancel_skips_query(self):
+        with mock.patch.object(self.repo, "report", wraps=self.repo.report) as fetch:
+            settings = self.open_report_exports()
+            self.activate_row(settings.csv_row)
+            self.assertEqual(self.chooser.requests[-1][-1], "productime-report-2026-11-16.csv")
+            self.assertNotIn("report", self.window._views)
+            fetch.assert_not_called()
+
+    def test_export_read_failure_keeps_existing_file(self):
+        settings = self.open_report_exports()
+        self.chooser.next_save = self.tmp / "report.csv"
+        self.chooser.next_save.write_text("existing")
+        with mock.patch.object(self.repo, "report", side_effect=sqlite3.OperationalError("busy")):
+            self.activate_row(settings.csv_row)
+        self.assertEqual(self.window.last_error.get_heading(), "Report could not be exported")
+        self.assertEqual(self.chooser.next_save.read_text(), "existing")
 
     def test_backup_is_saved_and_restored_through_the_data_panel(self):
         target = self.complete_one_subtask()
