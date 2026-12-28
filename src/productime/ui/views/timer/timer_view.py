@@ -5,7 +5,18 @@ from gi.repository import Gtk, Pango
 from ....domain.formatters import format_countdown, format_duration
 from ....domain.models import TimerPreset
 from ....services.scheduler_service import SchedulerError
-from ...widgets.controls import chip, clear_box, hbox, icon_button, make_button, text_label, vbox, wrap_row
+from ...motion import PioBadge
+from ...widgets.controls import (
+    chip,
+    clear_box,
+    hbox,
+    icon_button,
+    make_button,
+    set_accessible_label,
+    text_label,
+    vbox,
+    wrap_row,
+)
 from ...widgets.progress_ring import ProgressRing
 from ...widgets.state_panels import StatePanel, ViewStates
 from .timer_editor import TimerEditor
@@ -30,7 +41,12 @@ class TimerView(Gtk.Box):
         self.create_button = make_button(
             "Add Timer", "primary", on_click=self.create, icon="list-add-symbolic"
         )
-        header = wrap_row(text_label("Timer", "page-title"), self.create_button, spacing=12, spread=True)
+        header = wrap_row(
+            hbox(12, PioBadge("clock", 60), text_label("Timer", "page-title")),
+            self.create_button,
+            spacing=12,
+            spread=True,
+        )
         self.list_box = vbox(10)
         empty = StatePanel(
             "No timers saved",
@@ -40,8 +56,65 @@ class TimerView(Gtk.Box):
             icon="productime-timer-symbolic",
         )
         self.states = ViewStates(self.list_box, noun="timers", empty=empty, on_retry=self.reload)
-        self.append(header)
-        self.append(self.states)
+        self.focus_id = None
+        self.pages = Gtk.Stack(hhomogeneous=False, vhomogeneous=False)
+        self.pages.add_named(vbox(20, header, self.states), "list")
+        self.pages.add_named(self._build_focus(), "focus")
+        self.append(self.pages)
+
+    def _build_focus(self):
+        self.back_button = make_button(
+            "Back to Timers", "ghost", icon="go-previous-symbolic", on_click=self.show_list
+        )
+        self.back_button.set_halign(Gtk.Align.START)
+        self.focus_name = text_label("", "page-title", wrap=True, xalign=0.5)
+        self.focus_name.set_justify(Gtk.Justification.CENTER)
+        self.focus_ring = ProgressRing(self.window.app.theme, size=320, stroke=14, text_px=62, scale=True)
+        self.focus_ring.add_css_class("focus-ring")
+        self.focus_details = text_label("", "secondary", xalign=0.5, wrap=True)
+        self.focus_toggle = icon_button(
+            "media-playback-pause-symbolic", "Pause", "primary", "round-well", on_click=self._toggle
+        )
+        self.focus_reset = icon_button(
+            "view-refresh-symbolic",
+            "Reset",
+            "secondary",
+            "round-well",
+            on_click=lambda: self._run("reset_timer", self.focus_id),
+        )
+        controls = hbox(20, self.focus_toggle, self.focus_reset)
+        controls.set_halign(Gtk.Align.CENTER)
+        return vbox(16, self.back_button, self.focus_name, self.focus_ring, controls, self.focus_details)
+
+    def _toggle(self):
+        run = self.scheduler.timer_run(self.focus_id)
+        if run:
+            self._run("pause_timer" if run.status == "running" else "resume_timer", run.timer_id)
+
+    def show_list(self):
+        self.focus_id = None
+        self.pages.set_visible_child_name("list")
+        self.tick()
+
+    def show_focus(self, timer_id):
+        run = self.scheduler.timer_run(timer_id)
+        if run is None or run.status == "expired":
+            self.show_list()
+            return
+        self.focus_id = timer_id
+        self.pages.set_visible_child_name("focus")
+        self.focus_name.set_text(run.name)
+        sound = self.repo.get_sound(run.sound_id)
+        label = sound.display_name if sound else "Default sound"
+        self.focus_details.set_text(f"{format_duration(run.duration_ms // 1000)} timer   ·   {label}")
+        paused = run.status == "paused"
+        self.focus_toggle.set_icon_name(
+            "media-playback-start-symbolic" if paused else "media-playback-pause-symbolic"
+        )
+        tip = "Resume" if paused else "Pause"
+        self.focus_toggle.set_tooltip_text(tip)
+        set_accessible_label(self.focus_toggle, tip)
+        self.tick()
 
     def on_shown(self) -> None:
         self.reload()
@@ -51,11 +124,23 @@ class TimerView(Gtk.Box):
 
     def on_scheduler_changed(self) -> None:
         self.states.run_now(self.repo.list_timers, self._render)
+        if self.focus_id:
+            self.show_focus(self.focus_id)
 
     def set_compact(self, compact: bool) -> None:
         pass
 
     def tick(self) -> None:
+        if self.focus_id:
+            run = self.scheduler.timer_run(self.focus_id)
+            if run:
+                self.focus_ring.set_progress(
+                    run.remaining_ms / run.duration_ms,
+                    format_countdown(run.remaining_ms / 1000),
+                    STATUS_CHIPS[run.status][0],
+                    RING_TONES[run.status],
+                )
+            return
         for timer_id, card in self.cards.items():
             run = self.scheduler.timer_run(timer_id)
             if run is not None and run.status == "running":
@@ -69,11 +154,13 @@ class TimerView(Gtk.Box):
         if self.editor is not None:
             self.window.navigate("timer")
             return
+        self.show_list()
         editor = TimerEditor(self.window, on_saved=lambda _t: self.reload())
         self.window.open_editor(editor, self.create_button)
 
     def _render(self, timers: list[TimerPreset]) -> None:
         clear_box(self.list_box)
+        self._previous_ids = set(self.cards)
         self.cards = {}
         if not timers:
             self.states.show_empty()
@@ -141,8 +228,12 @@ class TimerView(Gtk.Box):
                 "Restart Timer", "secondary", on_click=lambda: self._run("restart_timer", timer_id)
             )
 
+        if status in ("running", "paused"):
+            buttons["open"] = make_button("Open", "ghost", on_click=lambda: self.show_focus(timer_id))
         card = vbox(10, hbox(14, ring, info), wrap_row(*buttons.values(), spacing=8))
         card.add_css_class("row-card")
+        if self._previous_ids and preset.id not in self._previous_ids:
+            card.add_css_class("entry-arrival")
         self.cards[preset.id] = {
             "card": card,
             "ring": ring,
@@ -156,6 +247,11 @@ class TimerView(Gtk.Box):
     def _run(self, method: str, timer_id: str) -> None:
         try:
             getattr(self.scheduler, method)(timer_id)
+            if method in ("start_timer", "resume_timer", "restart_timer"):
+                self.show_focus(timer_id)
+            self.window.app.audio.interact(
+                "start" if method in ("start_timer", "resume_timer", "restart_timer") else "pause"
+            )
         except SchedulerError as error:
             self.window.toast(str(error))
 
@@ -174,4 +270,5 @@ class TimerView(Gtk.Box):
     def delete(self, timer_id: str) -> None:
         self.scheduler.forget_timer(timer_id)
         self.repo.delete_timer(timer_id)
+        self.window.app.audio.interact("pause")
         self.reload()

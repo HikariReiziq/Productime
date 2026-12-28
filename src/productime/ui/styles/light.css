@@ -1,31 +1,31 @@
 /* Light theme tokens. Only colors live here; every rule is in base.css. */
 
-@define-color bg_canvas #F4F4F7;
+@define-color bg_canvas #F3F7FF;
 @define-color bg_surface #FFFFFF;
-@define-color bg_surface_elevated #ECECF1;
-@define-color bg_track #E4E4EA;
-@define-color border_subtle #E2E2E8;
-@define-color border_strong #74747E;
-@define-color text_primary #141417;
-@define-color text_secondary #4D4D57;
-@define-color text_muted #62626C;
+@define-color bg_surface_elevated #EAF0FC;
+@define-color bg_track #E0E9F9;
+@define-color border_subtle #DDE7FB;
+@define-color border_strong #71819B;
+@define-color text_primary #0B1D48;
+@define-color text_secondary #415372;
+@define-color text_muted #536581;
 
-@define-color accent #1F5FEA;
+@define-color accent #2461EE;
 @define-color on_accent #FFFFFF;
-@define-color accent_text #1A56DB;
-@define-color ring #1F5FEA;
-@define-color control_fill #1F5FEA;
-@define-color live_dot #1F5FEA;
-@define-color nav_active_bg #DCE6FC;
-@define-color nav_active_icon #1A56DB;
+@define-color accent_text #154FCA;
+@define-color ring #2461EE;
+@define-color control_fill #2461EE;
+@define-color live_dot #2461EE;
+@define-color nav_active_bg #DCE9FF;
+@define-color nav_active_icon #154FCA;
 
 @define-color success #07E092;
 @define-color on_success #070417;
 @define-color success_bg #E3F6EC;
 @define-color success_text #0B6B45;
-@define-color rest #FFA656;
-@define-color rest_bg #FDF0E3;
-@define-color rest_text #8A4500;
+@define-color rest #41D8B5;
+@define-color rest_bg #D6F8F0;
+@define-color rest_text #086253;
 @define-color alert #FD5B71;
 @define-color alert_bg #FCE8E6;
 @define-color alert_text #B3261E;
@@ -34,7 +34,7 @@
 @define-color violet_bg #F1E9FD;
 @define-color violet_text #6A2BC2;
 @define-color cobalt_bg #E6EEFE;
-@define-color cobalt_text #1A56DB;
+@define-color cobalt_text #154FCA;
 
 /* libadwaita picks these up so stock widgets match the brand surfaces. */
 @define-color window_bg_color @bg_canvas;

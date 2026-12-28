@@ -114,6 +114,7 @@ def text_of(widget) -> str:
 class GtkAppTestCase(unittest.TestCase):
     window_size: tuple[int, int] | None = None
     show_welcome = False
+    show_splash = False
     start_hidden = False
     _launches = 0
 
@@ -150,6 +151,7 @@ class GtkAppTestCase(unittest.TestCase):
             window_size=self.window_size,
             config_dir=self.tmp / "config",
             show_welcome=self.show_welcome,
+            show_splash=self.show_splash,
         )
         self.app.register(None)
         self.app._start_hidden = self.start_hidden

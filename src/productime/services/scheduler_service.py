@@ -1,15 +1,17 @@
 """Runtime state for targets, timers, alarms, and the stopwatch.
 
-Countdowns are anchored to the monotonic clock. The wall clock is consulted only to
-schedule alarms and to detect time the monotonic clock skipped during a system suspend.
+Countdowns use elapsed time including suspend. Alarms follow local calendar time.
 """
 
 import json
 import random
+import sqlite3
 from collections.abc import Callable
-from dataclasses import dataclass, field
-from datetime import datetime
+from contextlib import contextmanager, suppress
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta
 
+from ..db.history import split_hours
 from ..db.repositories import TIMESTAMP_FORMAT, Repository
 from ..domain import alarm_schedule, mission_engine, target_engine, validation
 from ..domain import stopwatch_engine as stopwatch
@@ -20,14 +22,17 @@ from ..domain.target_engine import BatchPlan, SessionState
 from .clock import Clock
 
 NS_PER_MS = 1_000_000
-# Wall time running ahead of monotonic time by more than this means the machine slept.
-SLEEP_THRESHOLD_NS = 2_000_000_000
 PERSIST_INTERVAL_MS = 30_000
 # Upper bound between polls while something is pending, in case a resume signal is missed.
 MAX_WAKEUP_MS = 30_000
 
 _COUNTING = (TargetPhase.WORKING, TargetPhase.SNOOZING, TargetPhase.RESTING)
-_ACTIVE = (*_COUNTING, TargetPhase.AWAITING_SUBTASK_GATE, TargetPhase.READY_FOR_NEXT)
+_ACTIVE = (
+    *_COUNTING,
+    TargetPhase.AWAITING_SUBTASK_GATE,
+    TargetPhase.READY_FOR_NEXT,
+    TargetPhase.AWAITING_FINAL_CONFIRMATION,
+)
 _PAUSED = (TargetPhase.PAUSED_WORK, TargetPhase.PAUSED_REST)
 SESSION_KEY = "target_session"
 TIMERS_KEY = "timers"
@@ -53,6 +58,13 @@ class TargetSession:
     state: SessionState
     segment_started: datetime
     logged_ms: int = 0
+    run_id: str | None = None
+    hours: dict = field(default_factory=dict)
+
+    def record(self, now, work=0, extra=0, extensions=0, completed=0):
+        key = (now.date().isoformat(), now.hour)
+        a, b, c, d = self.hours.get(key, (0, 0, 0, 0))
+        self.hours[key] = (a + work, b + extra, c + extensions, max(d, completed))
 
     @property
     def batch(self) -> TargetBatch:
@@ -159,10 +171,10 @@ class Scheduler:
         self._alarms: list[Alarm] = repo.list_alarms()
         self._fired: set[str] = set()
         self._sequence = 0
-        self._since_persist_ms = 0
+        self._final_chime_pending = False
+        self._progress_dirty = False
         self._since_snapshot_ms = 0
-        self._mono_ns = clock.monotonic_ns()
-        self._wall_ns = clock.time_ns()
+        self._elapsed_ns = clock.elapsed_ns()
         self._wall = clock.now()
         self._restore_session()
         self._restore_timers()
@@ -180,9 +192,30 @@ class Scheduler:
 
     def _after_change(self) -> None:
         self._save_snapshot()
+        self._publish()
+
+    def _publish(self) -> None:
         self._sync_alert()
         self._emit()
         self._rearm()
+
+    @contextmanager
+    def _target_change(self):
+        """Keep batch progress, report entries and the restart snapshot together."""
+        previous = replace(self.session, hours=self.session.hours.copy()) if self.session else None
+        completed = self.last_completed_target
+        try:
+            with self.repo.transaction():
+                yield
+                self._save_snapshot()
+        except sqlite3.Error:
+            self.session = previous
+            self.last_completed_target = completed
+            if previous:
+                previous.target = self.repo.get_target(previous.target.id)
+                self._progress_dirty = True
+            raise
+        self._publish()
 
     def _rearm(self) -> None:
         if self._arm_wakeup:
@@ -194,32 +227,22 @@ class Scheduler:
 
     def poll(self) -> None:
         """Consume elapsed time and fire anything that became due."""
-        mono, wall_ns, wall = self.clock.monotonic_ns(), self.clock.time_ns(), self.clock.now()
-        d_mono = max(0, mono - self._mono_ns)
-        d_wall = wall_ns - self._wall_ns
-        whole_ms, leftover_ns = divmod(d_mono, NS_PER_MS)
-        drift_ns = d_wall - d_mono
-        # CLOCK_MONOTONIC stops during suspend. A wall clock set backwards gives negative drift
-        # and is ignored, so changing the system time never moves a countdown.
-        gap_ms = drift_ns // NS_PER_MS if drift_ns > SLEEP_THRESHOLD_NS else 0
-        # Carry the sub-millisecond remainder forward so repeated polls never lose time.
-        self._mono_ns = mono - leftover_ns
-        self._wall_ns = wall_ns - leftover_ns
-        previous_wall, self._wall = self._wall, wall
+        now = self.clock.elapsed_ns()
+        elapsed_ms, leftover_ns = divmod(max(0, now - self._elapsed_ns), NS_PER_MS)
+        self._elapsed_ns = now - leftover_ns
+        previous_wall, self._wall = self._wall, self.clock.now()
 
         changed = False
-        elapsed_ms = whole_ms + gap_ms
-        if gap_ms:
-            self.stopwatch = stopwatch.add_gap(self.stopwatch, gap_ms)
-        if elapsed_ms > 0:
-            changed |= self._advance_session(elapsed_ms)
-            changed |= self._advance_timers(elapsed_ms)
-            changed |= self._advance_snoozed(elapsed_ms)
-        if wall > previous_wall:
-            changed |= self._check_alarms(previous_wall, wall)
-        self._since_snapshot_ms += elapsed_ms
-        if changed or self._since_snapshot_ms >= PERSIST_INTERVAL_MS:
-            self._save_snapshot()
+        with self.repo.transaction():
+            if elapsed_ms:
+                changed |= self._advance_session(elapsed_ms)
+                changed |= self._advance_timers(elapsed_ms)
+                changed |= self._advance_snoozed(elapsed_ms)
+            if self._wall > previous_wall:
+                changed |= self._check_alarms(previous_wall, self._wall)
+            self._since_snapshot_ms += elapsed_ms
+            if changed or (self.has_live_countdown() and self._since_snapshot_ms >= PERSIST_INTERVAL_MS):
+                self._save_snapshot()
         if changed:
             self._sync_alert()
             self._emit()
@@ -230,6 +253,8 @@ class Scheduler:
         if self.session and self.session.state.phase in _COUNTING:
             candidates.append(self.session.state.remaining_ms)
         candidates.extend(r.remaining_ms for r in self.timers.values() if r.status == "running")
+        if candidates:
+            candidates.append(PERSIST_INTERVAL_MS - self._since_snapshot_ms)
         candidates.extend(s.remaining_ms for s in self.snoozed.values())
         upcoming = self.next_alarm()
         if upcoming:
@@ -290,11 +315,20 @@ class Scheduler:
             run = expired[0]
             key = f"timer:{run.timer_id}:{run.sequence}"
             return Alert("timer", key, run.sound_id, run.name, run.timer_id)
+        if session and session.state.phase is TargetPhase.AWAITING_FINAL_CONFIRMATION:
+            target = session.target
+            return Alert("final", f"final:{target.id}", target.sound_id, target.name, target.id)
         return None
 
     def _sync_alert(self) -> None:
         alert = self.current_alert()
-        if alert is None:
+        if alert and alert.kind == "final":
+            if self.audio.alert_sound_id:
+                self.audio.stop_alert()
+            if self._final_chime_pending:
+                self._final_chime_pending = False
+                self.audio.chime(alert.sound_id)
+        elif alert is None:
             self.audio.stop_alert()
         else:
             self.audio.start_alert(alert.sound_id)
@@ -318,7 +352,8 @@ class Scheduler:
             snoozed_ms=batch.snooze_seconds_used * 1000,
             snooze_count=batch.snooze_count,
         )
-        return TargetSession(target, state, self.clock.now(), state.worked_ms + state.snoozed_ms)
+        run_id = self.repo.pending_run(target) if target.status == "in_progress" else None
+        return TargetSession(target, state, self.clock.now(), state.worked_ms + state.snoozed_ms, run_id)
 
     def _restore_session(self) -> None:
         """Bring back an unfinished target paused, so launching the app never starts a countdown.
@@ -326,25 +361,48 @@ class Scheduler:
         The moment saved when the app closed keeps the exact time left in work, snooze, or rest.
         Without it, saved batch progress still restores the work done.
         """
-        for target in self.repo.list_targets():
-            if target.status != "in_progress" or not target.batches:
-                continue
-            state = self._saved_state(target)
-            if state is None:
-                state = self._build_session(target).state
-            state = target_engine.suspend(state)
-            self.session = TargetSession(target, state, self.clock.now(), state.worked_ms + state.snoozed_ms)
-            return
-
-    def _saved_state(self, target: Target) -> SessionState | None:
-        """The saved moment for this target, or None when it is missing, stale, or malformed."""
         raw = self.repo.get_runtime(SESSION_KEY)
-        if raw is None:
+        try:
+            data = json.loads(raw) if raw else {}
+        except ValueError, RecursionError:
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
+        targets = [t for t in self.repo.list_targets() if t.status == "in_progress" and t.batches]
+        if not targets:
+            return
+        target = next((t for t in targets if t.id == data.get("target_id")), targets[0])
+        session = self._build_session(target)
+        state = self._saved_state(session, data)
+        if state is None and all(b.status == "completed" for b in target.batches):
+            state = replace(
+                session.state,
+                phase=TargetPhase.AWAITING_FINAL_CONFIRMATION,
+                batch_index=len(target.batches),
+                remaining_ms=0,
+                phase_total_ms=0,
+                worked_ms=target.batches[-1].actual_work_seconds * 1000,
+                snoozed_ms=target.batches[-1].snooze_seconds_used * 1000,
+            )
+        session.state = target_engine.suspend(state or session.state)
+        total_ms = session.state.worked_ms + session.state.snoozed_ms
+        # Legacy snapshots did not distinguish reported time from unsaved work.
+        session.logged_ms = total_ms
+        if state and state.batch_index == session.state.batch_index:
+            logged = data.get("logged_ms")
+            if type(logged) is int and 0 <= logged <= total_ms:
+                session.logged_ms = logged
+                if logged < total_ms:
+                    with suppress(KeyError, TypeError, ValueError):
+                        session.segment_started = datetime.fromisoformat(data["segment_started"])
+        self.session = session
+
+    def _saved_state(self, session: TargetSession, data: dict) -> SessionState | None:
+        """The saved moment for this target, or None when it is missing, stale, or malformed."""
+        target = session.target
+        if data.get("target_id") != target.id:
             return None
         try:
-            data = json.loads(raw)
-            if data.get("target_id") != target.id:
-                return None
             values = [data[name] for name in _SNAPSHOT_FIELDS] + [data.get("rest_extensions", 0)]
             if not all(type(value) is int and 0 <= value <= _MAX_SNAPSHOT_MS for value in values):
                 return None
@@ -355,7 +413,14 @@ class Scheduler:
         batch_index = values[0]
         if phase in (TargetPhase.IDLE, TargetPhase.COMPLETED) or not 1 <= batch_index <= len(target.batches):
             return None
-        plans = self._build_session(target).state.plans
+        if phase is TargetPhase.READY_FOR_NEXT and batch_index == len(target.batches):
+            return None
+        if phase is TargetPhase.AWAITING_FINAL_CONFIRMATION and batch_index != len(target.batches):
+            return None
+        batch = target.batches[batch_index - 1]
+        if data.get("batch_id", batch.id) != batch.id:
+            return None
+        plans = session.state.plans
         return SessionState(
             phase,
             batch_index,
@@ -372,7 +437,13 @@ class Scheduler:
 
     def _save_snapshot(self) -> None:
         """Record where the running target and timers stand, so closing the app loses no time."""
+        with self.repo.transaction():
+            if self.session and self._progress_dirty:
+                self._persist_progress()
+            self._save_runtime()
         self._since_snapshot_ms = 0
+
+    def _save_runtime(self) -> None:
         session = self.session
         if session is None:
             self.repo.set_runtime(SESSION_KEY, None)
@@ -381,6 +452,9 @@ class Scheduler:
             snapshot = {name: getattr(state, name) for name in _SNAPSHOT_FIELDS}
             snapshot.update(
                 target_id=session.target.id,
+                batch_id=session.batch.id,
+                logged_ms=session.logged_ms,
+                segment_started=session.segment_started.isoformat(),
                 phase=state.phase.value,
                 resume_phase=state.resume_phase.value if state.resume_phase else None,
                 rest_extensions=state.rest_extensions,
@@ -431,20 +505,21 @@ class Scheduler:
         target = self.repo.get_target(target_id)
         if target is None or not target.batches:
             raise SchedulerError("That target no longer exists.")
-        if target.status == "completed" or all(b.status == "completed" for b in target.batches):
-            self.repo.reset_target_progress(target_id)
-            target = self.repo.get_target(target_id)
-        self.session = self._build_session(target)
-        self.repo.set_target_status(target_id, "in_progress")
-        target.status = "in_progress"
-        self.last_completed_target = None
-        self._begin_segment()
-        self._after_change()
+        with self._target_change():
+            if target.status == "completed" or all(b.status == "completed" for b in target.batches):
+                self.repo.reset_target_progress(target_id)
+                target = self.repo.get_target(target_id)
+            self.session = self._build_session(target)
+            self.repo.set_target_status(target_id, "in_progress")
+            target.status = "in_progress"
+            self.last_completed_target = None
+            self._begin_segment()
 
     def _begin_segment(self) -> None:
         session = self.session
         session.segment_started = self.clock.now()
         session.logged_ms = session.state.worked_ms + session.state.snoozed_ms
+        session.record(session.segment_started)
         self._persist_progress()
 
     def _persist_progress(self) -> None:
@@ -455,15 +530,20 @@ class Scheduler:
         batch.snooze_count = state.snooze_count
         if batch.status != "completed":
             batch.status = "active"
+        if session.run_id is None:
+            session.run_id = self.repo.start_run(session.target, self.clock.now())
+        if session.hours:
+            self.repo.save_activity(session.run_id, batch.batch_index, session.hours)
+            session.hours = {}
         self.repo.save_batch_progress(batch)
-        self._since_persist_ms = 0
+        self._progress_dirty = False
 
     def _log_segment(self, completed: bool) -> None:
         """Write the work done since the last log entry, so resumed batches are never double counted."""
         session = self.session
         total_ms = session.state.worked_ms + session.state.snoozed_ms
-        duration_ms = total_ms - session.logged_ms
-        if duration_ms <= 0 and not completed:
+        seconds = total_ms // 1000 - session.logged_ms // 1000
+        if seconds <= 0 and not completed:
             return
         self.repo.add_focus_log(
             source_type="target_batch",
@@ -471,10 +551,11 @@ class Scheduler:
             tag_label=session.target.tag_label,
             started_at=session.segment_started,
             ended_at=self.clock.now(),
-            duration_seconds=max(0, duration_ms) // 1000,
+            duration_seconds=max(0, seconds),
             subtask_completed=completed,
             target_id=session.target.id,
             batch_id=session.batch.id,
+            run_id=session.run_id,
         )
         session.logged_ms = total_ms
 
@@ -487,17 +568,33 @@ class Scheduler:
         if after is before:
             return False
         session.state = after
-        self._since_persist_ms += elapsed_ms
+        if before.phase in (TargetPhase.WORKING, TargetPhase.SNOOZING):
+            used = before.remaining_ms - after.remaining_ms
+            start = self._wall - timedelta(milliseconds=elapsed_ms)
+            for day, hour, ms in split_hours(start, used):
+                key = (day, hour)
+                work, extra, extensions, done = session.hours.get(key, (0, 0, 0, 0))
+                if before.phase is TargetPhase.WORKING:
+                    work += ms
+                else:
+                    extra += ms
+                session.hours[key] = (work, extra, extensions, done)
+            self._progress_dirty = True
         if after.phase is before.phase and after.batch_index == before.batch_index:
-            if self._since_persist_ms >= PERSIST_INTERVAL_MS:
-                self._persist_progress()
             return False
 
         if after.phase is TargetPhase.AWAITING_SUBTASK_GATE:
-            self._persist_progress()
             self._notify_gate()
         elif after.phase is TargetPhase.READY_FOR_NEXT:
             self._notify_ready()
+        elif after.phase is TargetPhase.AWAITING_FINAL_CONFIRMATION:
+            self._final_chime_pending = True
+            self.notifier.notify(
+                "target-final",
+                "Final break is over",
+                session.target.name,
+                buttons=(("Open", "app.present", None),),
+            )
         elif after.phase is TargetPhase.COMPLETED:
             self._complete_target()
         elif after.batch_index != before.batch_index:
@@ -515,77 +612,84 @@ class Scheduler:
         session = self._require_session()
         # Validate the transition first so a rejected check-off writes nothing.
         after = target_engine.complete_subtask(session.state)
-        batch = session.batch
-        batch.status = "completed"
-        batch.completed_at = self.clock.now().strftime(TIMESTAMP_FORMAT)
-        self._persist_progress()
-        self._log_segment(completed=True)
-        session.state = after
-        self.notifier.withdraw("target-gate")
-        if after.phase is TargetPhase.COMPLETED:
-            self._complete_target()
-        elif after.batch_index != batch.batch_index:
-            self._begin_segment()
-        self._after_change()
+        with self._target_change():
+            batch = session.batch
+            session.record(self.clock.now(), completed=1)
+            batch.status = "completed"
+            batch.completed_at = self.clock.now().strftime(TIMESTAMP_FORMAT)
+            self._persist_progress()
+            self._log_segment(completed=True)
+            session.state = after
+            self.notifier.withdraw("target-gate")
+            if after.phase is TargetPhase.COMPLETED:
+                self._complete_target()
+            elif after.batch_index != batch.batch_index:
+                self._begin_segment()
 
     def start_next_batch(self) -> None:
         """Start the next batch once the user is back: after a break ran out, or to end it early."""
         self.poll()
         session = self._require_session()
-        session.state = target_engine.start_next_batch(session.state)
-        self.notifier.withdraw("target-ready")
-        self._begin_segment()
-        self._after_change()
+        with self._target_change():
+            session.state = target_engine.start_next_batch(session.state)
+            self.notifier.withdraw("target-ready")
+            self._begin_segment()
 
     def extend_rest(self, minutes: int) -> None:
         self.poll()
         session = self._require_session()
         minutes = validation.validate_snooze_minutes(minutes)
-        session.state = target_engine.extend_rest(session.state, minutes)
-        self.notifier.withdraw("target-ready")
-        self._after_change()
+        with self._target_change():
+            session.state = target_engine.extend_rest(session.state, minutes)
+            self.notifier.withdraw("target-ready")
 
     def snooze_session(self, minutes: int) -> None:
         self.poll()
         session = self._require_session()
         minutes = validation.validate_snooze_minutes(minutes)
-        session.state = target_engine.snooze(session.state, minutes)
-        self._persist_progress()
-        self.notifier.withdraw("target-gate")
-        self._after_change()
+        with self._target_change():
+            session.state = target_engine.snooze(session.state, minutes)
+            session.record(self.clock.now(), extensions=1)
+            self._persist_progress()
+            self.notifier.withdraw("target-gate")
 
     def pause_session(self) -> None:
         self.poll()
         session = self._require_session()
-        session.state = target_engine.pause(session.state)
-        self._persist_progress()
-        self._after_change()
+        with self._target_change():
+            session.state = target_engine.pause(session.state)
+            self._persist_progress()
 
     def resume_session(self) -> None:
         self.poll()
         session = self._require_session()
-        session.state = target_engine.resume(session.state)
-        self._after_change()
+        with self._target_change():
+            session.state = target_engine.resume(session.state)
 
     def finish_target(self) -> None:
         self.poll()
         session = self._require_session()
-        session.state = target_engine.finish_target(session.state)
-        self._complete_target()
-        self._after_change()
+        with self._target_change():
+            session.state = target_engine.finish_target(session.state)
+            self._complete_target()
 
     def quit_session(self) -> None:
         self.poll()
         self._require_session()
-        self._persist_progress()
-        self._log_segment(completed=False)
-        self.notifier.withdraw("target-gate")
-        self.notifier.withdraw("target-ready")
-        self.session = None
-        self._after_change()
+        with self._target_change():
+            self._persist_progress()
+            self._log_segment(completed=False)
+            self.notifier.withdraw("target-gate")
+            self.notifier.withdraw("target-ready")
+            self.session = None
 
     def _complete_target(self) -> None:
         target = self.session.target
+        self.session.record(self.clock.now())
+        self._persist_progress()
+        self.repo.finish_run(self.session.run_id, self.clock.now())
+        self._final_chime_pending = False
+        self.notifier.withdraw("target-final")
         self.repo.set_target_status(target.id, "completed")
         target.status = "completed"
         self.last_completed_target = target
@@ -684,6 +788,8 @@ class Scheduler:
 
     def refresh_alarms(self) -> None:
         """Reload alarms after any create, edit, toggle, delete, or restore."""
+        # Only the old schedule was active during the gap since the last poll.
+        self.poll()
         self._alarms = self.repo.list_alarms()
         known = {alarm.id for alarm in self._alarms}
         self.ringing = [entry for entry in self.ringing if entry.alarm.id in known]
@@ -857,7 +963,6 @@ class Scheduler:
         if entry.mission_pending:
             entry.clicks_done += 1
         if entry.mission_pending:
-            self._emit()
             return MissionResult(True, False)
         self._silence(entry)
         self._after_change()
@@ -871,35 +976,55 @@ class Scheduler:
         self._silence(entry)
         self._after_change()
 
-    def _mono_ms(self) -> int:
-        return self.clock.monotonic_ns() // NS_PER_MS
+    def _elapsed_ms(self) -> int:
+        return self.clock.elapsed_ns() // NS_PER_MS
 
     def stopwatch_elapsed_ms(self) -> int:
-        return stopwatch.elapsed_ms(self.stopwatch, self._mono_ms())
+        return stopwatch.elapsed_ms(self.stopwatch, self._elapsed_ms())
 
     def stopwatch_start(self) -> None:
         self.poll()
-        self.stopwatch = stopwatch.start(self.stopwatch, self._mono_ms())
+        self.stopwatch = stopwatch.start(self.stopwatch, self._elapsed_ms())
         self._after_change()
 
     def stopwatch_pause(self) -> None:
         self.poll()
-        self.stopwatch = stopwatch.pause(self.stopwatch, self._mono_ms())
+        self.stopwatch = stopwatch.pause(self.stopwatch, self._elapsed_ms())
         self._after_change()
 
     def stopwatch_resume(self) -> None:
         self.poll()
-        self.stopwatch = stopwatch.resume(self.stopwatch, self._mono_ms())
+        self.stopwatch = stopwatch.resume(self.stopwatch, self._elapsed_ms())
         self._after_change()
 
     def stopwatch_lap(self) -> None:
         self.poll()
-        self.stopwatch = stopwatch.lap(self.stopwatch, self._mono_ms())
+        self.stopwatch = stopwatch.lap(self.stopwatch, self._elapsed_ms())
         self._after_change()
 
     def stopwatch_clear(self) -> None:
         self.stopwatch = stopwatch.clear(self.stopwatch)
         self._after_change()
+
+    @contextmanager
+    def prepare_restore(self):
+        """Include current focus in the recovery copy, rolling it back on a failed restore."""
+        self.poll()
+        session = self.session
+        if session is None:
+            yield
+            return
+        logged = session.logged_ms
+        hours, run_id = session.hours, session.run_id
+        try:
+            with self.repo.transaction():
+                self._persist_progress()
+                self._log_segment(completed=False)
+                yield
+        finally:
+            session.logged_ms = logged
+            session.hours, session.run_id = hours, run_id
+            self._progress_dirty = True
 
     def reset_runtime(self) -> None:
         """Forget in-memory sessions after a backup restore replaced the stored data."""
@@ -908,20 +1033,26 @@ class Scheduler:
         self.timers.clear()
         self.ringing.clear()
         self.snoozed.clear()
+        self._fired.clear()
+        self._final_chime_pending = False
+        self._progress_dirty = False
+        self._since_snapshot_ms = 0
+        self._elapsed_ns = self.clock.elapsed_ns()
+        self._wall = self.clock.now()
         self._alarms = self.repo.list_alarms()
-        # A restored backup replaced the targets and timers, so the saved moment no longer applies.
-        self.repo.set_runtime(SESSION_KEY, None)
-        self.repo.set_runtime(TIMERS_KEY, None)
         self._restore_session()
-        self._after_change()
+        self._publish()
 
     def shutdown(self) -> None:
         """Save the running target and timers so the next launch resumes them where they stood."""
+        self._arm_wakeup = None
         self.poll()
-        if self.session is not None:
-            self._persist_progress()
-            self._log_segment(completed=False)
-        self._save_snapshot()
+        with self.repo.transaction():
+            if self.session is not None:
+                if self._progress_dirty:
+                    self._persist_progress()
+                self._log_segment(completed=False)
+            self._save_snapshot()
 
 
 class SleepMonitor:
@@ -936,7 +1067,7 @@ class SleepMonitor:
         try:
             self._bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
         except GLib.Error:
-            # No system bus (containers, some CI): the wall-clock check in poll() still works.
+            # No system bus (containers, some CI): the next poll still counts suspend time.
             return
         self._subscription = self._bus.signal_subscribe(
             "org.freedesktop.login1",

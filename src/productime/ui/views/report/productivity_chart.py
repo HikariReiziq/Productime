@@ -1,11 +1,11 @@
-"""Smooth productivity curve drawn with Cairo, explorable by pointer and by arrow keys."""
+"""Planned and actual focus times drawn with Cairo, explorable by pointer and by arrow keys."""
 
 from collections.abc import Callable, Sequence
 
-import cairo
 from gi.repository import Gdk, Gtk, Pango, PangoCairo
 
 from ....domain.formatters import format_duration
+from ...motion import Transition
 from ...widgets.progress_ring import ThemedArea
 
 PAD_LEFT, PAD_RIGHT, PAD_TOP, PAD_BOTTOM = 46, 14, 34, 28
@@ -33,6 +33,9 @@ class ProductivityChart(ThemedArea):
         super().__init__(theme, accessible_role=Gtk.AccessibleRole.IMG)
         self._labels: Sequence[str] = ()
         self._values: Sequence[int] = ()
+        self._growth = Transition(self)
+        self._portion = 1
+        self._plans = ()
         self._label_every = 1
         self._on_focus = on_focus
         self.focus_index: int | None = None
@@ -53,13 +56,28 @@ class ProductivityChart(ThemedArea):
         self.add_controller(click)
         self.set_draw_func(self._draw)
 
-    def set_data(self, labels: Sequence[str], values: Sequence[int], label_every: int = 1) -> None:
+    def set_data(self, labels: Sequence[str], values: Sequence[int], label_every: int = 1, plans=()) -> None:
+        if self._labels != tuple(labels) or self._values != tuple(values) or self._plans != tuple(plans):
+            self._growth.play(350, self._step)
         self._labels, self._values, self._label_every = tuple(labels), tuple(values), label_every
+        self._plans = tuple(plans)
         self.focus_index = None
         self._notify_focus()
         self.queue_draw()
 
+    def _step(self, t):
+        self._portion = 1 - (1 - t) ** 3
+        self.queue_draw()
+
     def describe(self, index: int) -> str:
+        if self._plans:
+            plan, actual = self._plans[index], self._values[index]
+            diff = actual - plan
+            sign = "+" if diff > 0 else "-" if diff < 0 else ""
+            return (
+                f"{self._labels[index]} · Planned {format_duration(plan)} · Actual {format_duration(actual)}"
+                f" · Difference {sign}{format_duration(abs(diff))}"
+            )
         return f"{self._labels[index]}: {format_duration(self._values[index])}"
 
     def index_at(self, x: float) -> int | None:
@@ -67,8 +85,8 @@ class ProductivityChart(ThemedArea):
         plot_width = self.get_width() - self._left - PAD_RIGHT
         if count == 0 or plot_width <= 0:
             return None
-        step = plot_width / max(1, count - 1)
-        return max(0, min(count - 1, round((x - self._left) / step)))
+        step = plot_width / count
+        return max(0, min(count - 1, int((x - self._left) / step)))
 
     def set_focus_index(self, index: int | None) -> None:
         if index == self.focus_index:
@@ -132,7 +150,7 @@ class ProductivityChart(ThemedArea):
         count = len(self._values)
         if count == 0:
             return
-        top = scale_top(max(self._values))
+        top = scale_top(max(max(self._values), max(self._plans, default=0)))
         axis = [format_duration(top * line // GRID_LINES) for line in range(GRID_LINES + 1)]
         left = self._left = plot_left([self._label_width(text) for text in axis])
         plot_width = width - left - PAD_RIGHT
@@ -140,10 +158,12 @@ class ProductivityChart(ThemedArea):
         if plot_width <= 0 or plot_height <= 0:
             return
         baseline = PAD_TOP + plot_height
-        step = plot_width / max(1, count - 1)
+        step = plot_width / count
 
         def point(index: int) -> tuple[float, float]:
-            return left + step * index, baseline - plot_height * (self._values[index] / top)
+            return left + step * (index + 0.5), baseline - self._portion * plot_height * (
+                self._values[index] / top
+            )
 
         cr.set_line_width(1)
         for line in range(GRID_LINES + 1):
@@ -156,51 +176,29 @@ class ProductivityChart(ThemedArea):
             self._text(cr, axis[line], left - LABEL_GAP, y - 8, "text_secondary", align=1.0)
         cr.set_dash([])
 
+        bar = min(40, step * 0.38)
+        every = max(self._label_every, int(32 / step) + 1)
         for index, label in enumerate(self._labels):
-            if index % self._label_every == 0:
-                self._text(cr, label, point(index)[0], baseline + 8, "text_secondary", align=0.5)
-
-        # Horizontal tangents at every point keep the curve smooth without dipping below zero.
-        x0, y0 = point(0)
-        cr.move_to(x0, y0)
-        for index in range(1, count):
-            x1, y1 = point(index)
-            middle = (x0 + x1) / 2
-            cr.curve_to(middle, y0, middle, y1, x1, y1)
-            x0, y0 = x1, y1
-        cr.set_source_rgb(*theme.rgb("ring"))
-        cr.set_line_width(3)
-        cr.set_line_cap(cairo.LINE_CAP_ROUND)
-        cr.stroke()
-
+            x, y = point(index)
+            if self.focus_index == index:
+                cr.set_source_rgba(*theme.rgb("ring"), 0.12)
+                cr.rectangle(x - step / 2, PAD_TOP, step, plot_height)
+                cr.fill()
+            if self._plans:
+                h = self._portion * plot_height * self._plans[index] / top
+                cr.set_source_rgb(*theme.rgb("text_muted"))
+                cr.rectangle(x - bar - 0.5, baseline - h, bar, h)
+                cr.fill()
+            cr.set_source_rgb(*theme.rgb("ring"))
+            cr.rectangle(x + 0.5 if self._plans else x - bar / 2, y, bar, baseline - y)
+            cr.fill()
+            if index % every == 0:
+                short = label if len(label) <= 5 else str(index + 1)
+                self._text(cr, short, x, baseline + 8, "text_secondary", align=0.5)
         if self.focus_index is not None:
-            self._draw_focus(cr, width, baseline, point(self.focus_index))
-
-    def _draw_focus(self, cr, width: float, baseline: float, position: tuple[float, float]) -> None:
-        theme = self.theme
-        x, y = position
-        cr.set_line_width(1)
-        cr.set_source_rgb(*theme.rgb("text_muted"))
-        cr.move_to(x + 0.5, PAD_TOP)
-        cr.line_to(x + 0.5, baseline)
-        cr.stroke()
-        cr.set_source_rgba(*theme.rgb("ring"), 0.22)
-        cr.arc(x, y, 9, 0, 6.2832)
-        cr.fill()
-        cr.set_source_rgb(*theme.rgb("ring"))
-        cr.arc(x, y, 4.5, 0, 6.2832)
-        cr.fill()
-
-        layout = self.numeric_layout(self.describe(self.focus_index), 12, Pango.Weight.MEDIUM)
-        text_width, text_height = layout.get_pixel_size()
-        box_width, box_height = text_width + 16, text_height + 8
-        box_x = max(self._left, min(width - PAD_RIGHT - box_width, x - box_width / 2))
-        box_y = 2
-        cr.set_source_rgb(*theme.rgb("bg_surface_elevated"))
-        cr.rectangle(box_x, box_y, box_width, box_height)
-        cr.fill_preserve()
-        cr.set_source_rgb(*theme.rgb("border_strong"))
-        cr.stroke()
-        cr.set_source_rgb(*theme.rgb("text_primary"))
-        cr.move_to(box_x + 8, box_y + 4)
-        PangoCairo.show_layout(cr, layout)
+            layout = self.numeric_layout(self.describe(self.focus_index), 12, Pango.Weight.MEDIUM)
+            layout.set_width(int((width - 16) * Pango.SCALE))
+            layout.set_ellipsize(Pango.EllipsizeMode.END)
+            cr.set_source_rgb(*theme.rgb("text_primary"))
+            cr.move_to(8, 4)
+            PangoCairo.show_layout(cr, layout)

@@ -5,6 +5,8 @@ import math
 import cairo
 from gi.repository import Gtk, Pango, PangoCairo
 
+from ..motion import Transition
+
 # The ring is an open arc with the gap at the bottom, echoing the clock face in the app icon.
 ARC_START = math.radians(120)
 ARC_SWEEP = math.radians(300)
@@ -36,10 +38,12 @@ class ProgressRing(ThemedArea):
     """Open-arc countdown. With ``scale`` set, digits and stroke follow the ring's drawn size,
     so a ring that CSS makes larger in a big window also gets larger numbers."""
 
-    def __init__(
-        self, theme, size: int = 240, stroke: float = 12, text_px: float = 44, scale: bool = False
-    ):
+    def __init__(self, theme, size: int = 240, stroke: float = 12, text_px: float = 44, scale: bool = False):
         super().__init__(theme, accessible_role=Gtk.AccessibleRole.IMG)
+        self.amount = 1
+        if scale:
+            self.sweep = Transition(self)
+            self.connect("map", lambda *_: self.sweep.play(300, self._step))
         self._stroke = stroke
         self._text_px = text_px
         self._size = size
@@ -76,9 +80,22 @@ class ProgressRing(ThemedArea):
         state = (max(0.0, min(1.0, fraction)), text, caption, tone)
         if state == (self._fraction, self._text, self._caption, self._tone):
             return
+        if (
+            self._scale
+            and self.get_mapped()
+            and (
+                state[0] - self._fraction > 0.25
+                or (self._tone == "idle" and tone == "focus" and self._fraction == 1)
+            )
+        ):
+            self.sweep.play(300, self._step)
         self._fraction, self._text, self._caption, self._tone = state
         description = f"{caption}: {text}" if caption else text
         self.update_property([Gtk.AccessibleProperty.LABEL], [description])
+        self.queue_draw()
+
+    def _step(self, t):
+        self.amount = 1 - (1 - t) ** 3
         self.queue_draw()
 
     def _draw(self, _area, cr, width, height) -> None:
@@ -96,7 +113,9 @@ class ProgressRing(ThemedArea):
 
         if self._fraction > 0:
             cr.set_source_rgb(*theme.rgb(TONES[self._tone]))
-            cr.arc(center_x, center_y, radius, ARC_START, ARC_START + ARC_SWEEP * self._fraction)
+            cr.arc(
+                center_x, center_y, radius, ARC_START, ARC_START + ARC_SWEEP * self._fraction * self.amount
+            )
             cr.stroke()
 
         layout = self.numeric_layout(self._text, text_px, Pango.Weight.LIGHT)

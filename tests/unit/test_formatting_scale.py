@@ -19,7 +19,6 @@ class ChartScaleTests(unittest.TestCase):
                 self.assertGreaterEqual(top, max_seconds)
                 self.assertEqual(top % (GRID_LINES * 60), 0)
 
-
     def test_the_plot_starts_right_of_the_widest_axis_label(self):
         self.assertEqual(plot_left([18, 24]), PAD_LEFT)
         left = plot_left([20, 61, 30])

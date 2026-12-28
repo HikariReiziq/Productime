@@ -25,7 +25,8 @@ for tool in dbus-run-session mutter; do
 done
 
 STATUS_FILE="$(mktemp)"
-trap 'rm -f "$STATUS_FILE"' EXIT
+LOG_FILE="$(mktemp)"
+trap 'rm -f -- "$STATUS_FILE" "$LOG_FILE"' EXIT
 export PRODUCTIME_UI_STATUS_FILE="$STATUS_FILE"
 
 # GTK reports a warning when no accessibility bus or registry answers, and the suite fails
@@ -52,8 +53,8 @@ exit 0
 # Other processes in the session (bus daemon, compositor, portals) log to the same stderr.
 # Their lines are dropped here; the suite inspects the test process's own stderr itself.
 NOISE='^dbus-daemon\[|^libmutter-|^\(mutter:[0-9]+\): |xdg-desktop-portal|^\*\* Message: .*EGL|^Gdk-Message: .*(Lost connection|Error reading events)|^A connection to the bus|^fusermount|^discover_other_daemon|^$'
-dbus-run-session -- bash -c "$INNER" _ "${COMMAND[@]}" 2> >(grep -E -v "$NOISE" >&2) || true
-wait
+dbus-run-session -- bash -c "$INNER" _ "${COMMAND[@]}" 2>"$LOG_FILE" || true
+grep -E -v "$NOISE" "$LOG_FILE" >&2 || true
 
 STATUS="$(cat "$STATUS_FILE" 2>/dev/null || true)"
 exit "${STATUS:-1}"

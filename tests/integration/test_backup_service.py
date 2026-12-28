@@ -1,15 +1,31 @@
 import csv
 import io
 import json
+import sqlite3
 import stat
 import unittest
+from dataclasses import replace
 from datetime import date, datetime
 
 import _bootstrap  # noqa: F401
 
 from productime.services import backup_service as backup
 from productime.services.audio_service import SoundLibrary
-from support import ASSETS, EXAMPLE_1, EXAMPLE_2, TempData, alarm_draft, make_wav, timer_draft
+from productime.services.clock import FakeClock
+from productime.services.scheduler_service import Scheduler
+from support import (
+    ASSETS,
+    EXAMPLE_1,
+    EXAMPLE_2,
+    MONDAY_0800,
+    FakeAudio,
+    RecordingNotifier,
+    TempData,
+    alarm_draft,
+    make_wav,
+    short_target,
+    timer_draft,
+)
 
 
 class BackupTestCase(unittest.TestCase):
@@ -51,9 +67,84 @@ class BackupTestCase(unittest.TestCase):
         }
 
 
+class ActivityBackupTests(BackupTestCase):
+    def setUp(self):
+        super().setUp()
+        self.clock = FakeClock(MONDAY_0800)
+        self.scheduler = Scheduler(self.repo, self.clock, FakeAudio(), RecordingNotifier())
+        path = make_wav(self.data.root / "private-song.wav")
+        self.target = self.repo.create_target(replace(short_target(), music_path=str(path)))
+        self.scheduler.start_target(self.target.id)
+        self.clock.advance(35)
+        self.scheduler.poll()
+
+    def test_csv_includes_saved_progress_before_checkoff(self):
+        report = self.repo.report("day", MONDAY_0800.date())
+        rows = list(csv.DictReader(io.StringIO(backup.report_to_csv(report))))
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["Period batch seconds"], "35")
+        self.assertEqual(rows[0]["Period focus seconds"], "35")
+        self.assertEqual(rows[0]["Completed"], "no")
+
+    def test_restore_keeps_history_but_excludes_private_music_path(self):
+        self.scheduler.complete_subtask()
+        self.scheduler.start_next_batch()
+        self.scheduler.complete_subtask()
+        self.scheduler.finish_target()
+        data = backup.build_backup(self.repo)
+        self.assertNotIn("private-song.wav", json.dumps(data))
+        self.repo.delete_target(self.target.id)
+        backup.restore_backup(self.repo, self.library, data)
+        self.assertFalse(self.repo.get_target(self.target.id).music_path)
+        report = self.repo.report("month", MONDAY_0800.date())
+        self.assertEqual((report.focus_seconds, report.targets_done, report.subtasks_done), (35, 1, 2))
+        self.assertEqual(report.on_time_percent, 100)
+
+    def test_invalid_hourly_history_refused_before_replacement(self):
+        for field, value in (("batch_index", 3), ("hour", 24), ("work_ms", -1), ("run_id", "missing")):
+            with self.subTest(field=field):
+                data = backup.build_backup(self.repo)
+                data["run_hours"][0][field] = value
+                with self.assertRaises(backup.BackupError):
+                    backup.restore_backup(self.repo, self.library, data)
+                self.assertEqual(self.repo.report("day", MONDAY_0800.date()).focus_seconds, 35)
+
+    def test_checkoff_without_its_activity_is_rejected(self):
+        self.scheduler.complete_subtask()
+        data = backup.build_backup(self.repo)
+        data["run_hours"].clear()
+        with self.assertRaises(backup.BackupError):
+            backup.restore_backup(self.repo, self.library, data)
+
+    def test_v1_backup_has_no_invented_plan(self):
+        self.populate()
+        data = backup.build_backup(self.repo)
+        data["version"] = 1
+        del data["run_hours"], data["target_runs"]
+        for log in data["focus_logs"]:
+            log.pop("run_id", None)
+        backup.restore_backup(self.repo, self.library, data)
+        report = self.repo.report("day", MONDAY_0800.date())
+        self.assertEqual((report.focus_seconds, report.runs, report.on_time_percent), (3000, (), None))
+
+
 class BackupRoundTripTests(BackupTestCase):
+    def test_restoring_reordered_batches_clears_stale_runtime(self):
+        target = self.populate()
+        data = backup.build_backup(self.repo)
+        data["targets"][0]["batches"].reverse()
+        path = self.out / "backup.json"
+        path.write_text(json.dumps(data))
+        self.repo.set_runtime("target_session", "old")
+        self.repo.set_runtime("timers", "old")
+        backup.restore_backup(self.repo, self.library, backup.read_backup(path))
+        self.assertEqual(self.repo.get_target(target.id), target)
+        self.assertIsNone(self.repo.get_runtime("target_session"))
+        self.assertIsNone(self.repo.get_runtime("timers"))
+
     def test_backup_file_restores_every_saved_item_into_an_empty_install(self):
         target = self.populate()
+        self.repo.set_pref("lightweight_mode", "1")
         path = self.out / "productime-backup.json"
         backup.write_backup(self.repo, path)
 
@@ -80,6 +171,7 @@ class BackupRoundTripTests(BackupTestCase):
         self.assertEqual(fresh.repo.list_timers()[0].name, "Tea")
         self.assertEqual(fresh.repo.report("day", date(2026, 11, 16)).total_seconds, 3000)
         self.assertEqual(fresh.repo.get_pref("theme", "light"), "dark")
+        self.assertEqual(fresh.repo.get_pref("lightweight_mode", "0"), "1")
 
     def test_restore_replaces_existing_data_instead_of_merging(self):
         self.populate()
@@ -93,6 +185,67 @@ class BackupRoundTripTests(BackupTestCase):
         self.assertEqual([t.name for t in self.repo.list_timers()], ["Tea"])
         self.assertEqual(len(self.repo.list_alarms()), 1)
 
+    def test_recovery_copy_can_itself_be_restored_and_rotates_once(self):
+        empty = backup.build_backup(self.repo)
+        target = self.populate()
+        backup.restore_backup(self.repo, self.library, empty)
+        path = self.data.data_dir / "recovery" / "before-restore.json"
+        self.assertEqual(stat.S_IMODE(path.parent.stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        self.assertFalse(self.repo.list_targets())
+        backup.restore_backup(self.repo, self.library, backup.read_backup(path))
+        self.assertEqual(self.repo.get_target(target.id), target)
+        self.assertEqual(backup.read_backup(path)["targets"], [])
+        self.assertEqual(list(path.parent.iterdir()), [path])
+
+    def test_replace_failure_preserves_runtime_and_previous_recovery(self):
+        self.populate()
+        incoming = backup.build_backup(self.repo)
+        self.repo.set_runtime("timers", "previous")
+        path = self.data.data_dir / "recovery" / "before-restore.json"
+        path.parent.mkdir()
+        path.write_text("previous copy")
+        self.repo.conn.execute(
+            "CREATE TRIGGER fail BEFORE INSERT ON timers BEGIN SELECT RAISE(ABORT, 'failed'); END"
+        )
+        before = self.repo.export_rows()
+        with self.assertRaises(sqlite3.IntegrityError):
+            backup.restore_backup(self.repo, self.library, incoming)
+        self.assertEqual(self.repo.get_runtime("timers"), "previous")
+        self.assertEqual(self.repo.export_rows(), before)
+        self.assertEqual(path.read_text(), "previous copy")
+        self.assertEqual(list(path.parent.iterdir()), [path])
+
+    def test_invalid_restore_never_touches_runtime_or_creates_recovery(self):
+        self.populate()
+        before = self.repo.export_rows()
+        self.repo.set_runtime("target_session", "unchanged")
+        payload = backup.build_backup(self.repo)
+        target = payload["targets"][0]
+        target["status"] = "in_progress"
+        target["batches"][-1]["batch_index"] += 1
+        with self.assertRaises(backup.BackupError):
+            backup.restore_backup(self.repo, self.library, payload)
+        self.assertEqual(self.repo.export_rows(), before)
+        self.assertEqual(self.repo.get_runtime("target_session"), "unchanged")
+        self.assertFalse((self.data.data_dir / "recovery").exists())
+
+    def test_duplicate_json_sections_cannot_override_saved_targets(self):
+        self.populate()
+        path = self.out / "bad.json"
+        text = json.dumps(backup.build_backup(self.repo))
+        path.write_text(text[:-1] + ', "targets": []}')
+        with self.assertRaises(backup.BackupError):
+            backup.read_backup(path)
+
+    def test_missing_custom_audio_falls_back_even_with_an_existing_sound_row(self):
+        sound = self.library.import_custom(make_wav(self.data.root / "chime.wav"))
+        alarm = self.repo.create_alarm(alarm_draft(sound_id=sound.id))
+        payload = backup.build_backup(self.repo)
+        (self.library.sounds_dir / sound.file_path).unlink()
+        backup.restore_backup(self.repo, self.library, payload)
+        self.assertEqual(self.repo.get_alarm(alarm.id).sound_id, "bundled-digital")
+
     def test_backup_file_is_private_and_labelled(self):
         self.populate()
         path = self.out / "backup.json"
@@ -101,7 +254,7 @@ class BackupRoundTripTests(BackupTestCase):
 
         self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
         payload = json.loads(path.read_text(encoding="utf-8"))
-        self.assertEqual((payload["format"], payload["version"]), ("productime-backup", 1))
+        self.assertEqual((payload["format"], payload["version"]), ("productime-backup", 2))
         self.assertEqual(list(self.out.iterdir()), [path])
 
     def test_corrupt_backup_is_rejected_and_the_database_is_untouched(self):

@@ -1,7 +1,7 @@
 %global app_id org.productime.Productime
 
 Name:           productime
-Version:        %{?version_override}%{!?version_override:1.2.0}
+Version:        %{?version_override}%{!?version_override:2.0.0}
 Release:        1%{?dist}
 Summary:        Focus timer, alarm, stopwatch, and productivity report for GNOME
 
@@ -26,8 +26,8 @@ Requires:       hicolor-icon-theme
 %description
 Productime is a native GTK 4 and libadwaita desktop app for Fedora Linux. It
 combines time-blocked Pomodoro targets with a subtask check-off gate, alarms
-with typing and math wake-up missions, a stopwatch with lap gaps, timers with
-custom looping sounds, and a daily and weekly productivity report. All data is
+with typing, click and math missions, a stopwatch with lap gaps, timers with
+custom sounds, and daily, weekly and monthly productivity reports. All data is
 stored locally in SQLite.
 
 %prep
@@ -41,7 +41,7 @@ install -d %{buildroot}%{_datadir}/%{name}
 cp -a src/productime %{buildroot}%{_datadir}/%{name}/
 find %{buildroot}%{_datadir}/%{name} -type d -name '__pycache__' -prune -exec rm -rf {} +
 install -d %{buildroot}%{_datadir}/%{name}/Assets
-install -p -m 644 Assets/*.mp3 %{buildroot}%{_datadir}/%{name}/Assets/
+install -p -m 644 Assets/*.mp3 Assets/*.wav %{buildroot}%{_datadir}/%{name}/Assets/
 
 install -d %{buildroot}%{_bindir}
 cat > %{buildroot}%{_bindir}/%{name} << 'EOF'

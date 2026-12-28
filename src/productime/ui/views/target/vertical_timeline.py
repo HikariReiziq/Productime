@@ -10,11 +10,12 @@ from gi.repository import Gio, GLib, Gtk
 from ....domain import target_engine
 from ....domain.formatters import format_clock, format_clock_range, format_hm, format_range
 from ....domain.models import TargetBatch, TimelineSlot
-from ...widgets.controls import ChoiceGroup, chip, clear_box, hbox, text_label, vbox, wrap_row
+from ...motion import Transition
+from ...widgets.controls import ChoiceGroup, chip, hbox, text_label, vbox, wrap_row
 from ...widgets.progress_ring import ThemedArea
 
 NODE_WIDTH = 28
-SPINE_TOKENS = {"work": "ring", "short": "text_muted", "long": "rest_text"}
+SPINE_TOKENS = {"work": "ring", "short": "rest_text", "long": "rest_text"}
 BREAK_TITLES = {"short": "Short break", "long": "Long rest"}
 CLOCK_PREF = "timeline_clock"
 # While the clock view is on screen, its times move with the real clock.
@@ -57,11 +58,24 @@ class TimelineNode(ThemedArea):
     def __init__(self, theme, kind: str, state: str, first: bool, last: bool):
         super().__init__(theme, accessible_role=Gtk.AccessibleRole.PRESENTATION)
         self.kind, self.state, self._first, self._last = kind, state, first, last
+        self.check = 1
+        self.animation = Transition(self)
         self.set_content_width(NODE_WIDTH)
         self.set_content_height(40)
         # The node fills its whole row, so each segment of the spine meets the next one.
         self.set_valign(Gtk.Align.FILL)
         self.set_draw_func(self._draw)
+
+    def update(self, state, last):
+        previous = self.state
+        self.state, self._last = state, last
+        if previous != state and state == "done":
+            self.animation.play(280, self._check)
+        self.queue_draw()
+
+    def _check(self, t):
+        self.check = t
+        self.queue_draw()
 
     def _draw(self, _area, cr, width, height) -> None:
         theme = self.theme
@@ -83,6 +97,7 @@ class TimelineNode(ThemedArea):
             cr.fill()
             cr.set_source_rgb(*theme.rgb("bg_surface"))
             cr.set_line_width(2)
+            cr.set_dash([max(0.01, 12 * self.check), 14])
             cr.move_to(center_x - 3.5, center_y + 0.2)
             cr.line_to(center_x - 1, center_y + 2.8)
             cr.line_to(center_x + 3.8, center_y - 2.6)
@@ -121,14 +136,17 @@ class VerticalTimeline(Gtk.Box):
         self._theme = app.theme
         self._repo = app.repo
         self._origin = origin
-        self._signature = None
-        self._title_labels: dict[int, Gtk.Label] = {}
+        self._parts = {}
+        self._active = None
+        self.change_mode = Transition(self)
         self._entries: list[tuple[str, str, str, str]] = []
         self._ranges: list[tuple[Gtk.Label, int, int]] = []
         self._total_minutes = 0
+        self._last_times = None
         self._refresh_id = 0
         self.nodes: list[TimelineNode] = []
         self.total_label = text_label("", "total-badge", "numeric")
+        self.change_duration = Transition(self.total_label)
         self.total_label.set_halign(Gtk.Align.START)
         self.total_label.set_valign(Gtk.Align.CENTER)
         self.mode_group = ChoiceGroup(
@@ -167,7 +185,16 @@ class VerticalTimeline(Gtk.Box):
 
     def _on_mode(self, mode: object) -> None:
         self._repo.set_pref(CLOCK_PREF, "1" if mode == "clock" else "0")
+        self.change_mode.play(180, self._fade_times)
         self.refresh_clock()
+
+    def _fade_times(self, t):
+        for label, _, _ in self._ranges:
+            label.set_opacity(0.45 + 0.55 * t)
+
+    def set_progress(self, portion):
+        if self._active:
+            self._active.set_fraction(max(0, min(1, portion)))
 
     def _sync_refresh(self) -> None:
         wanted = self.clock_mode and self.get_mapped()
@@ -193,6 +220,10 @@ class VerticalTimeline(Gtk.Box):
     def _apply_times(self) -> None:
         origin = self._origin() if self.clock_mode else None
         twenty_four = desktop_uses_24h()
+        key = (origin.replace(second=0, microsecond=0) if origin else None, twenty_four)
+        if self._last_times == key:
+            return
+        self._last_times = key
         for index, (label, start, end) in enumerate(self._ranges):
             if origin is None:
                 text = format_range(start, end)
@@ -217,12 +248,14 @@ class VerticalTimeline(Gtk.Box):
         return list(self._entries)
 
     def show_message(self, text: str) -> None:
-        self._signature = None
+        self._active = None
+        self._last_times = None
         self._entries = []
         self._ranges = []
         self.nodes = []
-        self._title_labels = {}
-        clear_box(self.rows)
+        for row, *_ in self._parts.values():
+            self.rows.remove(row)
+        self._parts.clear()
         self.total_label.set_visible(False)
         self.message_label.set_text(text)
         self.message_label.set_visible(True)
@@ -242,95 +275,84 @@ class VerticalTimeline(Gtk.Box):
         completed: Collection[int] = (),
         snooze_count: int = 0,
     ) -> None:
-        signature = (
-            tuple((s.work_minutes, s.break_minutes, s.break_type) for s in slots),
-            live,
-            active_batch,
-            resting,
-            tuple(sorted(completed)),
-            snooze_count,
-        )
         self.message_label.set_visible(False)
         self.total_label.set_visible(True)
-        self._total_minutes = target_engine.total_minutes(slots)
-        if signature == self._signature:
-            # Only subtask names changed: update text in place instead of rebuilding every row.
-            for index, slot in enumerate(slots):
-                self._title_labels[slot.batch_index].set_text(self._work_title(slot))
-                position = self._work_positions[index]
-                kind, _title, minutes, state = self._entries[position]
-                self._entries[position] = (kind, self._work_title(slot), minutes, state)
-            self._apply_times()
-            return
-
-        self._signature = signature
+        total_minutes = target_engine.total_minutes(slots)
+        if self._total_minutes and self._total_minutes != total_minutes:
+            self.change_duration.play(200, lambda t: self.total_label.set_opacity(0.5 + 0.5 * t))
+        self._total_minutes = total_minutes
+        self._last_times = None
         self._entries = []
         self._ranges = []
         self.nodes = []
-        self._title_labels = {}
-        self._work_positions: list[int] = []
-        clear_box(self.rows)
-        rows_total = sum(2 if s.break_minutes else 1 for s in slots)
-        position = 0
+        self._active = None
+        previous, self._parts = self._parts, {}
+        total = sum(2 if s.break_minutes else 1 for s in slots)
+        last_row = None
         for slot in slots:
             index = slot.batch_index
-            if not live:
-                work_state = rest_state = "plan"
-            elif index in completed or (index == active_batch and resting):
-                work_state = "done"
-                rest_state = "active" if index == active_batch and resting else "done"
-            elif index == active_batch:
-                work_state, rest_state = "active", "upcoming"
-            else:
-                work_state = rest_state = "upcoming"
-
-            trailing = [chip(f"{slot.work_minutes}m", "coding")]
-            if live and index == active_batch and snooze_count and not resting:
-                trailing.append(chip(f"Snoozed {snooze_count}x", "alert"))
-            title_label = self._add_row(
-                "work",
-                work_state,
-                self._work_title(slot),
-                (slot.cumulative_start_minute, slot.cumulative_end_minute),
-                trailing,
-                first=position == 0,
-                last=position == rows_total - 1,
-            )
-            self._title_labels[index] = title_label
-            self._work_positions.append(position)
-            position += 1
-
+            work_end = slot.cumulative_end_minute
+            blocks = [("work", self._work_title(slot), slot.cumulative_start_minute, work_end)]
             if slot.break_minutes:
-                rest_chip = chip(f"{slot.break_minutes}m", "rest" if slot.break_type == "long" else "")
-                self._add_row(
-                    slot.break_type,
-                    rest_state,
-                    BREAK_TITLES[slot.break_type],
-                    (slot.cumulative_end_minute, slot.break_end_minute),
-                    [rest_chip],
-                    first=False,
-                    last=position == rows_total - 1,
+                blocks.append(
+                    (slot.break_type, BREAK_TITLES[slot.break_type], work_end, slot.break_end_minute)
                 )
-                position += 1
+            for kind, title, start, end in blocks:
+                work = kind == "work"
+                if not live:
+                    state = "plan"
+                elif index == active_batch and work != resting:
+                    state = "active"
+                elif index in completed or (index == active_batch and resting):
+                    state = "done"
+                else:
+                    state = "upcoming"
+                key = index, kind
+                parts = previous.pop(key, None)
+                if not parts:
+                    parts = self._build_row(kind, state, not self.nodes)
+                    self.rows.insert_child_after(parts[0], last_row)
+                    if self.get_mapped():
+                        parts[0].add_css_class("fresh")
+                self._parts[key] = parts
+                last_row, node, label, times, duration, snooze, progress = parts
+                label.set_text(title)
+                label.set_tooltip_text(title)
+                duration.set_text(f"{end - start}m")
+                active = state == "active"
+                if active:
+                    last_row.add_css_class("active")
+                    self._active = progress
+                else:
+                    last_row.remove_css_class("active")
+                progress.set_visible(active)
+                snooze.set_visible(bool(active and work and snooze_count))
+                if snooze.get_visible():
+                    snooze.set_text(f"Snoozed {snooze_count}x")
+                self.nodes.append(node)
+                node.update(state, len(self.nodes) == total)
+                self._ranges.append((times, start, end))
+                self._entries.append((kind, title, "", state))
+        for row, *_ in previous.values():
+            self.rows.remove(row)
         self._apply_times()
 
-    def _add_row(self, kind, state, title, minutes, trailing, *, first, last) -> Gtk.Label:
-        title_label = text_label(title, "timeline-title" if kind == "work" else "secondary", ellipsize=True)
-        start, end = minutes
-        range_label = text_label(format_range(start, end), "timeline-range", "numeric")
-        texts = vbox(1, title_label, range_label)
+    def _build_row(self, kind, state, first):
+        label = text_label("", "timeline-title" if kind == "work" else "secondary", ellipsize=True, wrap=True)
+        label.set_lines(2)
+        times = text_label("", "timeline-range", "numeric")
+        progress = Gtk.ProgressBar()
+        texts = vbox(2, label, times, progress)
         texts.set_hexpand(True)
         texts.set_valign(Gtk.Align.CENTER)
         texts.add_css_class("timeline-texts")
-        for widget in trailing:
-            widget.set_valign(Gtk.Align.CENTER)
-        node = TimelineNode(self._theme, kind, state, first, last)
-        row = hbox(8, node, texts, *trailing)
+        duration = chip("", "coding" if kind == "work" else "rest")
+        snooze = chip("", "alert")
+        duration.set_valign(Gtk.Align.CENTER)
+        snooze.set_valign(Gtk.Align.CENTER)
+        node = TimelineNode(self._theme, kind, state, first, False)
+        row = hbox(8, node, texts, duration, snooze)
         row.add_css_class("timeline-row")
-        if state == "active":
-            row.add_css_class("active")
-        self.rows.append(row)
-        self.nodes.append(node)
-        self._ranges.append((range_label, start, end))
-        self._entries.append((kind, title, format_range(start, end), state))
-        return title_label
+        if kind != "work":
+            row.add_css_class("rest")
+        return row, node, label, times, duration, snooze, progress

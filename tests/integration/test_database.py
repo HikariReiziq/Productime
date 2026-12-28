@@ -44,8 +44,10 @@ class StorageSetupTests(DatabaseTestCase):
         self.assertEqual(self.repo.conn.execute("PRAGMA journal_mode").fetchone()[0], "wal")
         self.assertEqual(self.repo.conn.execute("PRAGMA foreign_keys").fetchone()[0], 1)
 
-    def test_six_bundled_sounds_are_seeded_exactly_once(self):
+    def test_eight_bundled_sounds_are_seeded_exactly_once(self):
         expected = {
+            "bundled-interface": "mixkit-software-interface-remove-2576.wav",
+            "bundled-urgent": "mixkit-urgent-simple-tone-loop-2976.wav",
             "bundled-8footdino": "8footdino_on_scratch-alarm.mp3",
             "bundled-biohazard": "biohazard-alarm.mp3",
             "bundled-community": "community-alarm.mp3",
@@ -65,6 +67,15 @@ class StorageSetupTests(DatabaseTestCase):
 
 
 class TargetRepositoryTests(DatabaseTestCase):
+    def test_listing_many_targets_fetches_batches_once_in_order(self):
+        expected = [self.repo.create_target(EXAMPLE_1) for _ in range(10)]
+        queries = []
+        self.repo.conn.set_trace_callback(queries.append)
+        actual = self.repo.list_targets()
+        self.repo.conn.set_trace_callback(None)
+        self.assertEqual(actual, expected[::-1])
+        self.assertEqual(len(queries), 2)
+
     def test_target_round_trips_with_every_batch_and_subtask(self):
         created = self.repo.create_target(EXAMPLE_1)
 
@@ -269,7 +280,7 @@ class SchemaUpgradeTests(DatabaseTestCase):
         self.assertEqual(
             (alarm.enabled, alarm.created_at, alarm.mission_clicks), (True, "2026-11-01 06:00:00", 30)
         )
-        self.assertEqual(repo.conn.execute("PRAGMA user_version").fetchone()[0], 2)
+        self.assertEqual(repo.conn.execute("PRAGMA user_version").fetchone()[0], 3)
 
     def test_upgraded_database_stores_click_missions(self):
         self.make_version_1()
@@ -346,6 +357,14 @@ class ReportAggregationTests(DatabaseTestCase):
         self.assertEqual(report.bucket_seconds, (1800, 0, 1200, 0, 0, 0, 600))
         self.assertEqual((report.start_date, report.end_date), ("2026-11-16", "2026-11-22"))
         self.assertEqual((report.task_completed, report.total_seconds), (2, 3600))
+
+    def test_month_includes_february_29_but_excludes_march(self):
+        self.log(datetime(2028, 2, 29, 23, 30), 600)
+        self.log(datetime(2028, 3, 1, 0, 30), 800)
+        report = self.repo.report("month", date(2028, 2, 2))
+        self.assertEqual((report.start_date, report.end_date), ("2028-02-01", "2028-02-29"))
+        self.assertEqual(len(report.bucket_labels), 29)
+        self.assertEqual((report.focus_seconds, report.bucket_seconds[-1]), (600, 600))
 
     def test_empty_period_reports_zero_without_inventing_rows(self):
         report = self.repo.report("day", date(2026, 11, 16))

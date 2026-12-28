@@ -23,10 +23,16 @@ class StopwatchView(Gtk.Box):
         self.window = window
         self.scheduler = window.scheduler
         self._frame_id = 0
+        self._slow_id = 0
         self._lap_count = -1
 
         self.clock_label = text_label(format_stopwatch(0), "clock-display", "numeric", xalign=0.5)
         self.clock_label.set_margin_top(12)
+        self.clock_label.connect(
+            "map",
+            lambda *_: self._sync_frame_callback(self.scheduler.stopwatch.status is StopwatchStatus.RUNNING),
+        )
+        self.clock_label.connect("unmap", lambda *_: self._sync_frame_callback(False))
         self.left_button = Gtk.Button()
         self.right_button = Gtk.Button()
         self.left_button.connect("clicked", lambda _b: self._on_left())
@@ -92,14 +98,21 @@ class StopwatchView(Gtk.Box):
             self._render_laps(state.laps)
 
     def _sync_frame_callback(self, running: bool) -> None:
-        """Repaint per frame only while running. GTK stops calling this when the window is hidden."""
-        if running and not self._frame_id:
+        """Repaint at 10 Hz in lightweight mode. Laps always use the scheduler's clock."""
+        visible = running and self.clock_label.get_mapped()
+        slow = visible and self.window.app.lightweight
+        if slow and not self._slow_id:
+            self._slow_id = GLib.timeout_add(100, self._on_frame)
+        elif not slow and self._slow_id:
+            GLib.source_remove(self._slow_id)
+            self._slow_id = 0
+        if visible and not slow and not self._frame_id:
             self._frame_id = self.clock_label.add_tick_callback(self._on_frame)
-        elif not running and self._frame_id:
+        elif (not visible or slow) and self._frame_id:
             self.clock_label.remove_tick_callback(self._frame_id)
             self._frame_id = 0
 
-    def _on_frame(self, _widget, _frame_clock) -> bool:
+    def _on_frame(self, *_args) -> bool:
         self._show_time()
         return GLib.SOURCE_CONTINUE
 
@@ -115,6 +128,8 @@ class StopwatchView(Gtk.Box):
         for lap in reversed(laps):
             row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, homogeneous=True)
             row.add_css_class("table-row")
+            if lap is laps[-1]:
+                row.add_css_class("lap-new")
             row.append(text_label(str(lap.number), "numeric"))
             row.append(text_label(format_stopwatch(lap.lap_split_ms), "numeric", "body-strong"))
             if lap.delta_vs_prev_ms is None:
@@ -140,6 +155,10 @@ class StopwatchView(Gtk.Box):
     def _run(self, action) -> None:
         try:
             action()
+            if action in (self.scheduler.stopwatch_start, self.scheduler.stopwatch_resume):
+                self.window.app.audio.interact("start")
+            else:
+                self.window.app.audio.interact("tap" if action == self.scheduler.stopwatch_lap else "pause")
         except stopwatch.InvalidTransition as error:
             self.window.toast(str(error))
 

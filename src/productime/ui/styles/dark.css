@@ -1,32 +1,32 @@
 /* Dark theme tokens. Only colors live here; every rule is in base.css. */
 
-@define-color bg_canvas #000000;
-@define-color bg_surface #17171A;
-@define-color bg_surface_elevated #232328;
-@define-color bg_track #2C2C32;
-@define-color border_subtle #2E2E34;
-@define-color border_strong #8C8C96;
-@define-color text_primary #F4F4F7;
-@define-color text_secondary #C2C2CC;
-@define-color text_muted #9E9EA8;
+@define-color bg_canvas #0D1424;
+@define-color bg_surface #152137;
+@define-color bg_surface_elevated #1B2B45;
+@define-color bg_track #243550;
+@define-color border_subtle #273A56;
+@define-color border_strong #8297B8;
+@define-color text_primary #F2F7FF;
+@define-color text_secondary #C6D6EF;
+@define-color text_muted #A6BAD7;
 
-@define-color accent #1F5FEA;
+@define-color accent #2461EE;
 @define-color on_accent #FFFFFF;
-@define-color accent_text #8AB4FF;
-/* Brighter than the button fill: #1F5FEA on the dark card surface is near 3:1. */
-@define-color ring #5B95FF;
+@define-color accent_text #96BEFF;
+/* Brighter than the button fill: #2461EE on the dark card surface is near 3:1. */
+@define-color ring #73A7FF;
 @define-color control_fill #3B7BF5;
-@define-color live_dot #8AB4FF;
-@define-color nav_active_bg #1A2744;
-@define-color nav_active_icon #8AB4FF;
+@define-color live_dot #96BEFF;
+@define-color nav_active_bg #203B6A;
+@define-color nav_active_icon #96BEFF;
 
 @define-color success #07E092;
 @define-color on_success #070417;
 @define-color success_bg #14302A;
 @define-color success_text #4ADE9F;
-@define-color rest #FFA656;
-@define-color rest_bg #3A2A1A;
-@define-color rest_text #FFB46E;
+@define-color rest #41D8B5;
+@define-color rest_bg #133D39;
+@define-color rest_text #70E6CC;
 @define-color alert #FD5B71;
 @define-color alert_bg #3A1F1E;
 @define-color alert_text #FF8A80;
@@ -34,8 +34,8 @@
 @define-color on_duration_badge #FFFFFF;
 @define-color violet_bg #2B2140;
 @define-color violet_text #C9A7FF;
-@define-color cobalt_bg #1A2744;
-@define-color cobalt_text #8AB4FF;
+@define-color cobalt_bg #203B6A;
+@define-color cobalt_text #96BEFF;
 
 /* libadwaita picks these up so stock widgets match the brand surfaces. */
 @define-color window_bg_color @bg_canvas;

@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from datetime import datetime, timedelta
+from pathlib import Path
 
 from gi.repository import Gtk
 
@@ -9,6 +10,7 @@ from ....domain.formatters import format_countdown
 from ....domain.models import TargetPhase
 from ....domain.target_engine import InvalidTransition
 from ....services.scheduler_service import SchedulerError
+from ...motion import PioBadge
 from ...widgets.controls import (
     chip,
     clear_box,
@@ -34,6 +36,7 @@ PHASE_TEXT = {
     TargetPhase.RESTING: "Break",
     TargetPhase.PAUSED_REST: "Break paused",
     TargetPhase.READY_FOR_NEXT: "Break over",
+    TargetPhase.AWAITING_FINAL_CONFIRMATION: "Break over",
     TargetPhase.COMPLETED: "Completed",
 }
 RING_TONE = {
@@ -66,10 +69,11 @@ class FocusTargetView(Gtk.Box):
         self.phase_text = ""
 
         self.back_button = make_button(
-            "Back to Today", "ghost", on_click=on_back, icon="go-previous-symbolic"
+            "Back to Targets", "ghost", on_click=on_back, icon="go-previous-symbolic"
         )
         self.back_button.set_halign(Gtk.Align.START)
         self.title_label = text_label("", "page-title", wrap=True)
+        self.rest_pio = PioBadge("rest", 46)
         self.chips = wrap_row(spacing=6)
         dot = Gtk.Box()
         dot.add_css_class("status-dot")
@@ -106,14 +110,17 @@ class FocusTargetView(Gtk.Box):
         )
         self.ready_button.set_halign(Gtk.Align.CENTER)
 
+        self.music_label = text_label("", "secondary", "small", ellipsize=True, xalign=0.5)
+        self.music_label.set_max_width_chars(40)
         self.left = vbox(
             14,
-            self.title_label,
+            hbox(8, self.rest_pio, self.title_label),
             self.chips,
             hbox(8, dot, self.subtask_label),
             self.ring,
             self.hint_label,
             controls,
+            self.music_label,
             self.finish_button,
             self.gate_button,
             self.ready_button,
@@ -129,7 +136,7 @@ class FocusTargetView(Gtk.Box):
         self.panes = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=24)
         self.panes.append(self.left)
         self.panes.append(self.right)
-        self.idle_label = text_label("No target is running. Start one from Today.", "secondary", wrap=True)
+        self.idle_label = text_label("No target is running. Start one from Target.", "secondary", wrap=True)
         self.append(self.back_button)
         self.append(self.idle_label)
         self.append(self.panes)
@@ -144,12 +151,17 @@ class FocusTargetView(Gtk.Box):
         if session is None:
             return
         state, target = session.state, session.target
+        self.rest_pio.set_visible(state.phase in _RESTING or state.in_final_rest)
         self.title_label.set_text(target.name)
+        self.music_label.set_visible(bool(target.music_path))
+        if target.music_path:
+            self.music_label.set_text("♫  " + Path(target.music_path).name)
+            self.music_label.set_tooltip_text(target.music_path)
         clear_box(self.chips)
         self.chips.append(chip(target.tag_label, tag_style(target.tag_color)))
         self.chips.append(chip(f"Batch {state.batch_index} of {state.batch_count}"))
         phase_text = PHASE_TEXT[state.phase]
-        if state.phase in _RESTING and state.plan.break_type == "long":
+        if state.phase in (TargetPhase.RESTING, TargetPhase.PAUSED_REST) and state.plan.break_type == "long":
             phase_text = "Long rest" if state.phase is TargetPhase.RESTING else "Long rest paused"
         self.phase_text = phase_text
         phase_kind = {"rest": "rest", "alert": "alert"}.get(RING_TONE.get(state.phase, ""), "")
@@ -170,6 +182,9 @@ class FocusTargetView(Gtk.Box):
         self.pause_button.set_tooltip_text("Resume" if paused else "Pause")
         set_accessible_label(self.pause_button, "Resume" if paused else "Pause")
         self.finish_button.set_visible(state.in_final_rest)
+        waiting = state.phase is TargetPhase.AWAITING_FINAL_CONFIRMATION
+        self.quit_button.set_visible(not waiting)
+        set_button_text(self.finish_button, "Finish Target" if waiting else "Finish Target / Skip Final Rest")
         at_gate = state.phase is TargetPhase.AWAITING_SUBTASK_GATE
         self.gate_button.set_visible(at_gate)
         ready = state.phase is TargetPhase.READY_FOR_NEXT
@@ -183,14 +198,17 @@ class FocusTargetView(Gtk.Box):
             self.hint_label.set_text(
                 "Extra time is running. The break starts once the subtask is checked off."
             )
+        elif waiting:
+            self.hint_label.set_text("All subtasks are done. Finish the target when you are ready.")
         elif state.in_final_rest:
-            self.hint_label.set_text("Final rest. Finish now or let the rest run out.")
+            self.hint_label.set_text("Final rest. Finish now or confirm when the break ends.")
         else:
             self.hint_label.set_text("")
         self.hint_label.set_visible(bool(self.hint_label.get_text()))
 
+        self.slots = slots_from_batches(target.batches)
         self.timeline.set_slots(
-            slots_from_batches(target.batches),
+            self.slots,
             live=True,
             active_batch=state.batch_index,
             resting=state.phase in _RESTING,
@@ -211,7 +229,9 @@ class FocusTargetView(Gtk.Box):
             self.phase_text or PHASE_TEXT[state.phase],
             RING_TONE.get(state.phase, "focus"),
         )
-        self.timeline.refresh_clock()
+        self.timeline.set_progress(1 - fraction)
+        if self.timeline.clock_mode:
+            self.timeline.refresh_clock()
 
     def _clock_origin(self) -> datetime:
         """When minute zero of the plan falls, judged from where the session stands right now.
@@ -224,13 +244,19 @@ class FocusTargetView(Gtk.Box):
         if session is None:
             return now
         state = session.state
-        slot = slots_from_batches(session.target.batches)[state.batch_index - 1]
+        slot = self.slots[state.batch_index - 1]
         anchor = slot.cumulative_end_minute if state.phase in _CHECKABLE else slot.break_end_minute
         return now + timedelta(milliseconds=state.remaining_ms) - timedelta(minutes=anchor)
 
     def _run(self, action: Callable[[], None]) -> None:
         try:
             action()
+            if action in (self.scheduler.resume_session, self.scheduler.start_next_batch):
+                self.window.app.audio.interact("start")
+            elif action in (self.scheduler.complete_subtask, self.scheduler.finish_target):
+                self.window.app.audio.interact("success")
+            else:
+                self.window.app.audio.interact("pause")
         except (SchedulerError, InvalidTransition, ValueError) as error:
             self.window.toast(str(error))
 
@@ -271,7 +297,7 @@ class FocusTargetView(Gtk.Box):
     def ask_quit(self) -> None:
         self.window.confirm(
             "Quit this target?",
-            "Your progress is saved. You can resume the target later from Today.",
+            "Your progress is saved. You can resume the target later from Target.",
             "Quit Target",
             lambda: self._run(self.scheduler.quit_session),
         )

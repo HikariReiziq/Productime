@@ -1,11 +1,14 @@
 """Today screen: hero card for the live or next target, and the saved target list."""
 
+import sqlite3
+
 from gi.repository import Gtk
 
-from ....domain.formatters import format_hm, format_hms
+from ....domain.formatters import format_duration, format_hm, format_hms
 from ....domain.models import Target, TargetPhase
 from ....domain.target_engine import InvalidTransition
 from ....services.scheduler_service import SchedulerError
+from ... import pio
 from ...widgets.controls import (
     chip,
     clear_box,
@@ -17,9 +20,9 @@ from ...widgets.controls import (
     vbox,
     wrap_row,
 )
+from ...widgets.progress_ring import ProgressRing, ThemedArea
 from ...widgets.state_panels import StatePanel, ViewStates
 from .focus_target_view import PHASE_TEXT, FocusTargetView
-from .target_editor import TargetEditor
 
 _PAUSED = (TargetPhase.PAUSED_WORK, TargetPhase.PAUSED_REST)
 
@@ -37,9 +40,8 @@ class TodayView(Gtk.Box):
         self.pages.set_transition_type(Gtk.StackTransitionType.NONE)
         self.pages.set_vhomogeneous(False)
         self.pages.set_hhomogeneous(False)
-        self.focus_view = FocusTargetView(window, on_back=self.show_list)
+        self.focus_view = None
         self.pages.add_named(self._build_list_page(), "list")
-        self.pages.add_named(self.focus_view, "focus")
         self.append(self.pages)
 
     def _build_list_page(self) -> Gtk.Box:
@@ -48,56 +50,90 @@ class TodayView(Gtk.Box):
             "Create Target", "primary", on_click=self.create, icon="list-add-symbolic"
         )
         header = wrap_row(
-            vbox(2, text_label("Today", "page-title"), self.date_label),
+            vbox(2, text_label("Target", "page-title"), self.date_label),
             self.create_button,
             spacing=12,
             spread=True,
         )
 
-        self.hero = vbox(6)
+        self._greeting_key = None
+        self.greeting = text_label("", "greeting-title", wrap=True)
+        self.focus_today = text_label("", "secondary", "numeric", wrap=True)
+        greeting_box = vbox(6, self.greeting, self.focus_today)
+        greeting_box.set_valign(Gtk.Align.CENTER)
+        greeting_box.set_margin_start(24)
+        greeting_box.set_margin_end(144)
+        drawing = ThemedArea(self.window.app.theme, can_target=False)
+        drawing.set_draw_func(lambda area, cr, w, h: pio.banner(cr, w, h, area.theme.dark))
+        self.banner = Gtk.Overlay(child=drawing)
+        self.banner.set_size_request(-1, 136)
+        self.banner.add_css_class("greeting")
+        self.banner.set_overflow(Gtk.Overflow.HIDDEN)
+        self.banner.add_overlay(greeting_box)
+        self.banner.set_measure_overlay(greeting_box, True)
+        self.hero = hbox(20)
+        self.hero_ring = ProgressRing(self.window.app.theme, size=92, stroke=7, text_px=22)
+        self.hero_ring.set_valign(Gtk.Align.CENTER)
+        self.hero_label = text_label("Up next", "section-title")
         self.hero.add_css_class("card")
         self.hero_dot = Gtk.Box()
         self.hero_dot.add_css_class("status-dot")
         self.hero_dot.set_valign(Gtk.Align.CENTER)
-        self.hero_name = text_label("", "card-title", ellipsize=True)
+        self.hero_name = text_label("", "hero-title", ellipsize=True)
         self.hero_name.set_hexpand(True)
         self.hero_time = text_label("", "hero-time", "numeric")
         self.hero_detail = text_label("", "secondary", wrap=True)
         self.hero_chips = wrap_row(spacing=6)
         self.hero_button = make_button("Start Focus", "primary", on_click=self._on_hero_action)
-        self.hero_button.set_halign(Gtk.Align.START)
-        self.hero_button.set_margin_top(6)
-        for child in (
-            hbox(8, self.hero_dot, self.hero_name),
-            self.hero_time,
-            self.hero_detail,
-            self.hero_chips,
-            self.hero_button,
-        ):
-            self.hero.append(child)
+        self.hero_button.set_valign(Gtk.Align.CENTER)
+        self.hero.append(self.hero_ring)
+        self.hero.append(vbox(8, hbox(8, self.hero_dot, self.hero_name), self.hero_detail, self.hero_chips))
+        self.hero.append(self.hero_time)
+        self.hero_time.set_valign(Gtk.Align.CENTER)
+        self.hero.append(self.hero_button)
 
         self.list_box = vbox(8)
-        content = vbox(16, self.hero, text_label("Targets", "section-title"), self.list_box)
+        content = vbox(
+            12, self.hero_label, self.hero, text_label("Saved targets", "section-title"), self.list_box
+        )
         empty = StatePanel(
-            "No targets planned for today",
+            "No targets yet",
             "Create a time-blocked Pomodoro target to break your work into focused batches.",
             action_label="Create Target",
             on_action=self.create,
             icon="productime-today-symbolic",
         )
         self.states = ViewStates(content, noun="targets", empty=empty, on_retry=self.reload)
-        return vbox(20, header, self.states)
+        return vbox(16, header, self.banner, self.states)
 
     def on_shown(self) -> None:
         self.reload()
 
     def reload(self) -> None:
-        self.date_label.set_text(self.window.app.clock.now().strftime("%A, %d %B %Y"))
+        self.refresh_greeting()
         self.states.load(self.repo.list_targets, self._render)
+
+    def refresh_greeting(self):
+        now = self.window.app.clock.now()
+        part = "morning" if now.hour < 12 else "afternoon" if now.hour < 18 else "evening"
+        message = self.window.splash.message
+        key = now.date(), part, self.repo.report_revision, message
+        if key == self._greeting_key:
+            return
+        self.date_label.set_text(now.strftime("%A, %d %B %Y"))
+        self.greeting.set_text(f"Good {part}!")
+        try:
+            seconds = self.repo.focus_on(now.date())
+        except sqlite3.Error:
+            self.focus_today.set_text("Focus time unavailable.")
+            return
+        self.focus_today.set_text(f"{format_duration(seconds)} of focus today." if seconds else message)
+        self._greeting_key = key
 
     def on_scheduler_changed(self) -> None:
         self.states.run_now(self.repo.list_targets, self._render)
-        self.focus_view.refresh()
+        if self.focus_view is not None and self.pages.get_visible_child_name() == "focus":
+            self.focus_view.refresh()
         if self.scheduler.session is None and self.pages.get_visible_child_name() == "focus":
             self.show_list()
 
@@ -105,16 +141,25 @@ class TodayView(Gtk.Box):
         if self.pages.get_visible_child_name() == "focus":
             self.focus_view.tick()
         else:
-            self._update_hero()
+            self.refresh_greeting()
+            session = self.scheduler.session
+            if session:
+                self.hero_time.set_text(format_hms(session.state.remaining_ms / 1000))
 
     def set_compact(self, compact: bool) -> None:
-        self.focus_view.set_compact(compact)
+        self.hero.set_orientation(Gtk.Orientation.VERTICAL if compact else Gtk.Orientation.HORIZONTAL)
+        self.hero.set_spacing(10 if compact else 20)
+        self.hero_ring.set_visible(not compact)
+        if self.focus_view is not None:
+            self.focus_view.set_compact(compact)
 
     @property
-    def editor(self) -> TargetEditor | None:
+    def editor(self):
         return self.window.editor_for("today")
 
     def create(self) -> None:
+        from .target_editor import TargetEditor
+
         if self.editor is not None:
             self.window.navigate("today")
             return
@@ -123,6 +168,9 @@ class TodayView(Gtk.Box):
         self.window.open_editor(editor, self.create_button)
 
     def _render(self, targets: list[Target]) -> None:
+        if self.window.current == "today" and self.pages.get_visible_child_name() == "list":
+            self.refresh_greeting()
+        previous_ids = set(self.rows)
         self._targets = targets
         clear_box(self.list_box)
         self.rows = {}
@@ -130,7 +178,10 @@ class TodayView(Gtk.Box):
             self.states.show_empty()
             return
         for target in targets:
-            self.list_box.append(self._build_row(target))
+            row = self._build_row(target)
+            if previous_ids and target.id not in previous_ids:
+                row.add_css_class("entry-arrival")
+            self.list_box.append(row)
         self._update_hero()
         self.states.show_content()
 
@@ -140,6 +191,19 @@ class TodayView(Gtk.Box):
 
     def _update_hero(self) -> None:
         session = self.scheduler.session
+        next_target = session.target if session else self._hero_target()
+        if next_target is None:
+            return
+        done = next_target.completed_batches
+        count = len(next_target.batches)
+        self.hero_ring.set_progress(done / max(count, 1), f"{done}/{count}", "Batches")
+        self.hero_label.set_text(
+            "In progress"
+            if session
+            else "Up next"
+            if next_target.status != "completed"
+            else "Ready to repeat"
+        )
         clear_box(self.hero_chips)
         if session is not None:
             state, target = session.state, session.target
@@ -157,7 +221,7 @@ class TodayView(Gtk.Box):
             return
         self.hero_name.set_text(target.name)
         self.hero_time.set_text(format_hms(target.total_timeline_minutes * 60))
-        self.hero_detail.set_text("Projected total, including breaks and long rests.")
+        self.hero_detail.set_text("Total time including breaks")
         self.hero_chips.append(chip(target.tag_label, tag_style(target.tag_color)))
         self.hero_chips.append(chip(f"{len(target.batches)} batches"))
         self.hero_button.set_label("Start Again" if target.status == "completed" else "Start Focus")
@@ -220,12 +284,15 @@ class TodayView(Gtk.Box):
     def start_target(self, target_id: str) -> None:
         try:
             self.scheduler.start_target(target_id)
+            self.window.app.audio.interact("start")
         except (SchedulerError, InvalidTransition) as error:
             self.window.toast(str(error))
             return
         self.show_focus()
 
     def edit_target(self, target: Target) -> None:
+        from .target_editor import TargetEditor
+
         editor = TargetEditor(self.window, target=target, on_saved=lambda _t: self.reload())
         self.window.open_editor(editor, self.rows.get(target.id, {}).get("edit"))
 
@@ -242,9 +309,14 @@ class TodayView(Gtk.Box):
         if session is not None and session.target.id == target_id:
             self.scheduler.quit_session()
         self.repo.delete_target(target_id)
+        self.window.app.audio.interact("pause")
         self.reload()
 
     def show_focus(self) -> None:
+        if self.focus_view is None:
+            self.focus_view = FocusTargetView(self.window, on_back=self.show_list)
+            self.focus_view.set_compact(self.window.compact)
+            self.pages.add_named(self.focus_view, "focus")
         self.focus_view.refresh()
         self.pages.set_visible_child_name("focus")
         self.window.update_tick()

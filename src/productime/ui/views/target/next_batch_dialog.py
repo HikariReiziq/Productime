@@ -87,6 +87,9 @@ class NextBatchDialog(AppDialog):
     def _run(self, action, *args) -> None:
         try:
             action(*args)
+            self._window.app.audio.interact(
+                "start" if action == self._scheduler.start_next_batch else "pause"
+            )
         except (SchedulerError, InvalidTransition, ValueError) as error:
             self.error_label.set_text(str(error))
             self.error_label.set_visible(True)
@@ -100,7 +103,26 @@ class NextBatchDialog(AppDialog):
     def quit_target(self) -> None:
         self._window.confirm(
             "Quit this target?",
-            "Your progress is saved. You can resume the target later from Today.",
+            "Your progress is saved. You can resume the target later from Target.",
             "Quit Target",
             self._scheduler.quit_session,
         )
+
+
+class FinalBreakDialog(AppDialog):
+    def __init__(self, window):
+        super().__init__("Final break is over", width=420)
+        self.scheduler = window.scheduler
+        self.body.append(text_label("Final break is over", "alert-heading", xalign=0.5, wrap=True))
+        self.body.append(
+            session_card(
+                "All subtasks completed",
+                text_label(self.scheduler.session.target.name, "section-title", xalign=0.5, wrap=True),
+            )
+        )
+        self.finish_button = make_button("Finish Target", "primary", on_click=self.scheduler.finish_target)
+        self.finish_button.connect("clicked", lambda _b: window.app.audio.interact("success"))
+        self.body.append(self.finish_button)
+
+    def refresh(self):
+        pass

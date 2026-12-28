@@ -401,10 +401,13 @@ class FinalBatchTests(unittest.TestCase):
 
         self.assertEqual(engine.finish_target(state).phase, TargetPhase.COMPLETED)
 
-    def test_final_rest_running_out_completes_the_target(self):
+    def test_final_rest_waits_for_confirmation(self):
         state = engine.complete_subtask(self.final_batch_state())
 
-        self.assertEqual(engine.advance(state, 30 * MIN).phase, TargetPhase.COMPLETED)
+        waiting = engine.advance(state, 30 * MIN)
+        self.assertEqual(waiting.phase, TargetPhase.AWAITING_FINAL_CONFIRMATION)
+        self.assertIs(engine.advance(waiting, MIN), waiting)
+        self.assertEqual(engine.finish_target(waiting).phase, TargetPhase.COMPLETED)
 
     def test_final_batch_without_break_completes_on_check_off(self):
         state = engine.complete_subtask(self.final_batch_state(config(100, 50, 0)))

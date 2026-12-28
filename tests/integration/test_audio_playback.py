@@ -1,11 +1,12 @@
 import time
 import unittest
+from types import SimpleNamespace
 
 import _bootstrap  # noqa: F401
 
 from gi.repository import GLib
 
-from productime.domain.models import Sound
+from productime.domain.models import Sound, TargetPhase
 from productime.services.audio_service import AudioService, LoopPlayer, SoundLibrary
 from support import ASSETS, TempData, make_wav, quiet_pygobject_asyncio_warning
 
@@ -78,6 +79,68 @@ class AudioServiceTests(unittest.TestCase):
         self.library = SoundLibrary(self.data.repo, ASSETS, self.data.data_dir / "sounds")
         self.audio = AudioService(self.library, audio_sink=SILENT_SINK)
         self.addCleanup(self.audio.shutdown)
+
+    def test_music_pauses_for_an_alert_and_releases_on_break(self):
+        song = make_wav(self.data.root / "song.wav", seconds=1)
+        state = SimpleNamespace(phase=TargetPhase.WORKING)
+        target = SimpleNamespace(music_path=str(song), music_volume=55)
+        session = SimpleNamespace(target=target, state=state)
+        self.audio.sync_music(session)
+        self.assertTrue(pump_until(lambda: self.audio._music.state == "playing"))
+        original = self.audio._music._pipeline
+        self.assertIsNotNone(original.get_by_name("gain"))
+        self.assertTrue(pump_until(lambda: self.audio._music.loop_count > 0))
+        self.audio.start_alert("bundled-interface")
+        self.assertTrue(pump_until(lambda: self.audio._music.state == "paused"))
+        self.audio.stop_alert()
+        self.assertTrue(pump_until(lambda: self.audio._music.state == "playing"))
+        self.assertIs(self.audio._music._pipeline, original)
+        state.phase = TargetPhase.RESTING
+        self.audio.sync_music(session)
+        self.assertFalse(self.audio._music.has_pipeline)
+
+    def test_missing_music_does_not_fall_back_to_an_alarm(self):
+        target = SimpleNamespace(music_path=str(self.data.root / "absent.wav"), music_volume=50)
+        self.audio.sync_music(
+            SimpleNamespace(target=target, state=SimpleNamespace(phase=TargetPhase.WORKING))
+        )
+        self.assertIn("unavailable", self.audio.last_error)
+        self.assertFalse(self.audio._music.has_pipeline)
+        self.assertFalse(self.audio._alert.has_pipeline)
+
+    def test_interaction_sound_is_optional_throttled_and_released(self):
+        self.audio.interaction_sounds = False
+        self.audio.interact()
+        self.assertFalse(self.audio._effect.has_pipeline)
+        self.audio.interaction_sounds = True
+        self.audio.set_muted(True)
+        self.audio.interact()
+        self.assertFalse(self.audio._effect.has_pipeline)
+        self.audio.set_muted(False)
+        self.audio.interact()
+        original = self.audio._effect._pipeline
+        self.assertIsNotNone(original)
+        self.audio.interact()
+        self.assertIs(self.audio._effect._pipeline, original)
+        self.assertTrue(pump_until(lambda: not self.audio._effect.has_pipeline))
+
+    def test_each_bundled_water_effect_has_a_distinct_short_pcm_sample(self):
+        import wave
+
+        samples = set()
+        for kind in ("tap", "start", "pause", "success", "drop"):
+            sample = ASSETS / f"ui-water-{kind}.wav"
+            with wave.open(str(sample)) as stream:
+                self.assertEqual((stream.getnchannels(), stream.getframerate()), (1, 44100))
+                self.assertLess(stream.getnframes(), 22050)
+                samples.add(stream.readframes(stream.getnframes()))
+            self.audio._last_effect = -1
+            self.audio.interact(kind)
+            self.assertTrue(pump_until(lambda: self.audio._effect.state == "playing"))
+            self.assertTrue(pump_until(lambda: not self.audio._effect.has_pipeline))
+        self.assertEqual(len(samples), 5)
+        self.audio.interact("../missing")
+        self.assertFalse(self.audio._effect.has_pipeline)
 
     def test_idle_service_holds_no_pipeline(self):
         self.assertEqual((self.audio.alert_state(), self.audio.preview_state()), ("null", "null"))

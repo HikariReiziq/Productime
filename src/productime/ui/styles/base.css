@@ -65,9 +65,9 @@ spinbutton.vertical:focus-within {
   font-feature-settings: "tnum";
 }
 
-.page-title { font-size: 30px; font-weight: 600; letter-spacing: -0.3px; }
-.section-title { font-size: 17px; font-weight: 600; }
-.card-title { font-size: 16px; font-weight: 500; }
+.page-title { font-size: 32px; font-weight: 750; letter-spacing: -0.8px; }
+.section-title { font-size: 18px; font-weight: 700; }
+.card-title { font-size: 16px; font-weight: 600; }
 .body-strong { font-weight: 500; }
 .secondary { color: @text_secondary; }
 .muted { color: @text_muted; }
@@ -77,19 +77,20 @@ spinbutton.vertical:focus-within {
 /* Shell */
 
 .rail {
-  background-color: @bg_canvas;
+  background-color: @bg_surface;
+  box-shadow: inset -1px 0 @border_subtle;
   padding: 14px 0 12px 0;
 }
 
-.brand-title { font-size: 17px; font-weight: 600; }
+.brand-title { font-size: 18px; font-weight: 700; }
 .brand-mark { border-radius: 10px; }
 
 button.rail-item,
 button.rail-tool {
-  min-width: 56px;
-  min-height: 44px;
+  min-width: 48px;
+  min-height: 46px;
   padding: 0;
-  border-radius: 9999px;
+  border-radius: 16px;
   border: none;
   box-shadow: none;
   background-color: transparent;
@@ -104,10 +105,10 @@ button.rail-tool:hover {
   color: @text_primary;
 }
 
-button.rail-item image { -gtk-icon-size: 22px; }
+button.rail-item image { -gtk-icon-size: 24px; }
 button.rail-tool image { -gtk-icon-size: 20px; }
 
-/* The tinted pill behind the icon marks the current view. */
+/* The same rounded tile marks the selected mode in both layouts. */
 button.rail-item:checked {
   background-color: @nav_active_bg;
   color: @nav_active_icon;
@@ -161,10 +162,11 @@ button.rail-tool:checked:hover { background-color: @bg_surface_elevated; }
   border: none;
   border-radius: 24px;
   padding: 22px;
-  box-shadow: none;
+  box-shadow: inset 0 0 0 1px @border_subtle;
 }
 
 .row-card {
+  box-shadow: inset 0 0 0 1px @border_subtle;
   background-color: @bg_surface;
   border: none;
   border-radius: 20px;
@@ -172,7 +174,7 @@ button.rail-tool:checked:hover { background-color: @bg_surface_elevated; }
   min-height: 52px;
 }
 
-.hero-time { font-size: 44px; font-weight: 300; }
+.hero-time { font-size: 30px; font-weight: 600; }
 .clock-display { font-size: 68px; font-weight: 300; }
 .clock-display.compact { font-size: 44px; }
 .alarm-time { font-size: 38px; font-weight: 300; }
@@ -258,7 +260,7 @@ button.ghost {
   min-height: 44px;
   min-width: 44px;
   padding: 0 20px;
-  border-radius: 9999px;
+  border-radius: 16px;
   border: none;
   font-weight: 500;
   box-shadow: none;
@@ -343,14 +345,14 @@ button.round-well {
 
 .segmented {
   background-color: @bg_track;
-  border-radius: 9999px;
+  border-radius: 19px;
   padding: 3px;
 }
 
 .segmented button {
   min-height: 44px;
   padding: 0 20px;
-  border-radius: 9999px;
+  border-radius: 16px;
   border: none;
   box-shadow: none;
   background-image: none;
@@ -361,7 +363,8 @@ button.round-well {
 
 .segmented button:checked {
   background-color: @bg_surface;
-  color: @text_primary;
+  color: @accent_text;
+  box-shadow: 0 1px 3px alpha(@text_primary,0.09);
 }
 
 /* A full pill radius on a tall, narrow track bends into an oval that the inner pill cannot follow.
@@ -456,9 +459,10 @@ spinbutton.vertical.big > text {
 
 /* No vertical padding outside the node: each spine segment must touch the next row's. */
 .timeline-row { padding: 0 10px 0 0; border-radius: 16px; }
-.timeline-texts { margin: 5px 0; }
-.timeline-row.active { background-color: @bg_surface_elevated; }
-.timeline-title { font-weight: 500; }
+.timeline-texts { margin: 7px 0; }
+.timeline-row.active { background-color: @nav_active_bg; }
+.timeline-row.active.rest { background-color: @rest_bg; }
+.timeline-title { font-weight: 600; }
 .timeline-range { font-size: 12px; color: @text_secondary; }
 
 /* Report and tables */
@@ -717,3 +721,48 @@ progressbar.click-progress > trough > progress {
 .alarm-card.off .alarm-time,
 .alarm-card.off .card-title { color: @text_secondary; }
 .alarm-card .day-pill { min-width: 26px; padding: 2px 0; }
+
+.subtask-input {
+  border: 1px solid @border_strong;
+  border-radius: 12px;
+}
+.subtask-input textview, .subtask-input text {
+  background: transparent;
+  color: @text_primary;
+}
+
+.greeting { border-radius: 26px; }
+.greeting-title { font-size: 27px; font-weight: 750; letter-spacing: -0.5px; }
+.compact .greeting-title { font-size: 20px; }
+.hero-title { font-size: 21px; font-weight: 700; }
+.timeline-row progressbar trough, .timeline-row progressbar progress { min-height: 3px; }
+.timeline-row.rest progressbar progress { background-color: @rest_text; }
+.timeline-row progressbar trough { background-color: alpha(@text_muted,0.17); }
+.timeline-row, .row-card { transition: background-color 220ms ease-out; }
+button.rail-item, button.rail-tool, button.primary, button.secondary, button.ghost,
+button.destructive-outline, .choice-group button, .segmented button, button.setting-row {
+  transition: background-color 120ms ease-out, color 120ms ease-out, transform 150ms ease-out;
+}
+button.rail-item:active, button.rail-tool:active, button.primary:active, button.secondary:active,
+button.ghost:active, button.destructive-outline:active, .choice-group button:active,
+.segmented button:active, button.setting-row:active {
+  transform: scale(0.96);
+  transition-duration: 90ms;
+}
+@keyframes arrive {
+  from { opacity: 0.2; transform: translateY(5px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes settle {
+  from { transform: scale(0.84); }
+  60% { transform: scale(1.08); }
+  to { transform: scale(1); }
+}
+button.rail-item:checked image { animation: settle 220ms ease-out; }
+.entry-arrival, .timeline-row.fresh, .lap-new { animation: arrive 200ms ease-out; }
+.motion-limited *, .motion-limited button:active, .motion-limited button.rail-item:checked image,
+.motion-limited .timeline-row.fresh {
+  transition: none;
+  animation: none;
+}
+.motion-limited button:active { transform: none; }

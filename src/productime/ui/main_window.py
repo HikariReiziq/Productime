@@ -3,13 +3,14 @@
 import sqlite3
 from pathlib import Path
 
-from gi.repository import Adw, Gio, GLib, Gtk
+from gi.repository import Adw, Gio, GLib, Gtk, Pango
 
 from ..domain.formatters import format_countdown
 from ..domain.models import TargetPhase
 from ..paths import APP_ID, APP_NAME, brand_icon_path
 from ..services import backup_service
 from ..services.backup_service import BackupError
+from .motion import NavigationMotion, WelcomeOverlay, full_motion
 from .widgets.controls import (
     hbox,
     make_button,
@@ -20,7 +21,7 @@ from .widgets.controls import (
 from .widgets.state_panels import StatePanel
 
 NAV_ITEMS = (
-    ("today", "Today", "productime-today-symbolic"),
+    ("today", "Target", "productime-today-symbolic"),
     ("alarm", "Alarm", "productime-alarm-symbolic"),
     ("stopwatch", "Stopwatch", "productime-stopwatch-symbolic"),
     ("timer", "Timer", "productime-timer-symbolic"),
@@ -33,6 +34,7 @@ LARGE_PAGE_WIDTH = 1600
 ALERT_BAR_TEXT = {
     "alarm": "Alarm ringing: {title}",
     "gate": "Waiting for check-off: {title}",
+    "final": "Final break is over: {title}",
     "ready": "Break is over: {title}",
     "timer": "Timer finished: {title}",
 }
@@ -126,6 +128,7 @@ class ProductimeWindow(Adw.ApplicationWindow):
         self.live_dot.add_css_class("status-dot")
         self.live_label = text_label("", "numeric", ellipsize=True)
         self.live_label.set_max_width_chars(36)
+        self.live_label.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
         self.live_pill = Gtk.Button(child=hbox(8, self.live_dot, self.live_label))
         self.live_pill.add_css_class("live-pill")
         self.live_pill.set_tooltip_text("Open the running session")
@@ -167,7 +170,17 @@ class ProductimeWindow(Adw.ApplicationWindow):
         body.set_vexpand(True)
         self.root = vbox(0, body, self.bottom_bar)
         self.toast_overlay = Adw.ToastOverlay()
-        self.toast_overlay.set_child(self.root)
+        layers = Gtk.Overlay(child=self.root)
+        self.selection = NavigationMotion(self)
+        layers.add_overlay(self.selection)
+        self.splash = WelcomeOverlay(self)
+        layers.add_overlay(self.splash)
+        self.toast_overlay.set_child(layers)
+        self._animation_settings = self.get_settings()
+        self._animation_handler = self._animation_settings.connect(
+            "notify::gtk-enable-animations", lambda *_: self.apply_motion()
+        )
+        self.apply_motion()
         self.set_content(self.toast_overlay)
 
         breakpoint_ = Adw.Breakpoint.new(Adw.BreakpointCondition.parse(COMPACT_CONDITION))
@@ -187,6 +200,32 @@ class ProductimeWindow(Adw.ApplicationWindow):
         large.connect("apply", lambda _b: self.add_css_class("large"))
         large.connect("unapply", lambda _b: self.remove_css_class("large"))
         self.add_breakpoint(large)
+
+    def apply_motion(self):
+        self.motion = "off" if self.app.lightweight else self.app.repo.get_pref("motion", "full")
+        self.splash_enabled = self.app.repo.get_pref("splash", "1") == "1"
+        if self.motion == "off" and self.splash.mode:
+            self.splash.skip()
+        if self.current == "stopwatch":
+            self._views["stopwatch"].on_scheduler_changed()
+        if full_motion(self):
+            self.remove_css_class("motion-limited")
+        else:
+            self.add_css_class("motion-limited")
+        for stack in (self.stack, *(getattr(v, "pages", None) for v in self._views.values())):
+            if isinstance(stack, Gtk.Stack):
+                stack.set_transition_duration(200 if full_motion(self) else 0)
+                stack.set_transition_type(
+                    Gtk.StackTransitionType.CROSSFADE if full_motion(self) else Gtk.StackTransitionType.NONE
+                )
+
+    def welcome_animation(self, done=None, preview=False):
+        return self.splash.play("intro", done, preview)
+
+    def goodbye(self, done):
+        if self.splash.mode == "outro":
+            return True
+        return self.splash.play("outro", done)
 
     def _brand_image(self, size: int) -> Gtk.Image:
         image = Gtk.Image(accessible_role=Gtk.AccessibleRole.PRESENTATION)
@@ -295,7 +334,7 @@ class ProductimeWindow(Adw.ApplicationWindow):
             view.create()
 
     def _create_view(self, name: str) -> Gtk.Widget:
-        """Views are built on first visit, so an idle launch only pays for the Today screen."""
+        """Views are built on first visit, so an idle launch only pays for the Target screen."""
         if name == "today":
             from .views.target.today_view import TodayView
 
@@ -334,6 +373,7 @@ class ProductimeWindow(Adw.ApplicationWindow):
             created.set_compact(self.compact)
             self.stack.add_named(created, name)
             self._views[name] = created
+            self.apply_motion()
         return self._views[name]
 
     def navigate(self, name: str, show_editor: bool = True) -> None:
@@ -341,6 +381,8 @@ class ProductimeWindow(Adw.ApplicationWindow):
         if name not in {item[0] for item in NAV_ITEMS}:
             return
         target = self.view(name)
+        if self.current and name != self.current:
+            self.selection.move(self.current, name)
         self.current = name
         self.stack.set_visible_child_name(name)
         editor = self._editors.get(name) if show_editor else None
@@ -354,6 +396,7 @@ class ProductimeWindow(Adw.ApplicationWindow):
 
     def _on_nav_toggled(self, button: Gtk.ToggleButton, name: str) -> None:
         if button.get_active() and not self._syncing:
+            self.app.audio.interact()
             self.navigate(name)
 
     def _set_compact(self, compact: bool) -> None:
@@ -374,6 +417,7 @@ class ProductimeWindow(Adw.ApplicationWindow):
         old = self._editors.pop(name, None)
         if old is not None and old is not page:
             self.content.remove(old)
+        page.add_css_class("entry-arrival")
         page.opener = opener
         page.set_compact(self.compact)
         self._editors[name] = page
@@ -433,6 +477,7 @@ class ProductimeWindow(Adw.ApplicationWindow):
         done = self.scheduler.last_completed_target
         if done is not None and done.id != self._announced_target:
             self._announced_target = done.id
+            self.splash.play("celebrate")
             self.toast(f"Target complete: {done.name}")
         elif done is None:
             self._announced_target = None
@@ -467,6 +512,9 @@ class ProductimeWindow(Adw.ApplicationWindow):
             self.view("today").show_focus()
         else:
             self.navigate("timer", show_editor=False)
+            running = [r for r in self.scheduler.timers.values() if r.status == "running"]
+            if running:
+                self.view("timer").show_focus(min(running, key=lambda r: r.remaining_ms).timer_id)
 
     def _sync_alert_ui(self) -> None:
         alert = self.scheduler.current_alert()
@@ -476,6 +524,7 @@ class ProductimeWindow(Adw.ApplicationWindow):
             self._alert_key = key
             self._alert_collapsed = False
             if alert is not None:
+                self.splash.cancel()
                 self.set_visible(True)
                 self.present()
                 self._open_alert_dialog(alert)
@@ -492,6 +541,10 @@ class ProductimeWindow(Adw.ApplicationWindow):
             from .views.target.subtask_gate_dialog import SubtaskGateDialog
 
             dialog = SubtaskGateDialog(self)
+        elif alert.kind == "final":
+            from .views.target.next_batch_dialog import FinalBreakDialog
+
+            dialog = FinalBreakDialog(self)
         elif alert.kind == "ready":
             from .views.target.next_batch_dialog import NextBatchDialog
 
@@ -566,14 +619,17 @@ class ProductimeWindow(Adw.ApplicationWindow):
 
     def toggle_theme(self) -> None:
         self.app.theme.set_dark(not self.app.theme.dark)
+        self.app.audio.interact()
 
     def _on_pin_toggled(self, button: Gtk.ToggleButton) -> None:
         if not self._syncing:
             self.set_keep_running(button.get_active())
+            self.app.audio.interact()
 
     def open_settings_dialog(self) -> None:
         from .settings_dialog import SettingsDialog
 
+        self.app.audio.interact()
         dialog = SettingsDialog(self)
         dialog.connect("closed", self._on_settings_closed)
         self.settings_dialog = dialog
@@ -605,15 +661,6 @@ class ProductimeWindow(Adw.ApplicationWindow):
         self.toast(f"Backup saved to {path.name}")
 
     def request_restore(self) -> None:
-        self.confirm(
-            "Restore from a backup?",
-            "Restoring replaces every target, alarm, timer, and report entry saved on this computer "
-            "with the contents of the backup file.",
-            "Choose Backup File",
-            self._choose_restore_file,
-        )
-
-    def _choose_restore_file(self) -> None:
         self.app.file_chooser.open_file(
             self, "Restore Backup", "Productime backups", ("*.json",), self.restore_from_path
         )
@@ -621,10 +668,37 @@ class ProductimeWindow(Adw.ApplicationWindow):
     def restore_from_path(self, path: Path) -> None:
         try:
             data = backup_service.read_backup(path)
-            backup_service.restore_backup(self.app.repo, self.app.library, data)
+        except BackupError as error:
+            self.show_error("Backup could not be restored", f"{error} Your current data was not changed.")
+            return
+        missing = sum(not self.app.library.file_exists(sound) for sound in data["sounds"])
+        lines = [
+            f"{path.name}\nExported {data['exported_at'].replace('T', ' ')}",
+            f"Targets: {len(data['targets'])}   Alarms: {len(data['alarms'])}   Timers: {len(data['timers'])}"
+            f"\nReport entries: {len(data['focus_logs'])}   Custom sounds: {len(data['sounds'])}",
+        ]
+        if data["target_runs"]:
+            lines.append(f"Target runs: {len(data['target_runs'])}")
+        if not any(data[key] for key in ("targets", "alarms", "timers", "focus_logs", "target_runs")):
+            lines.append("This backup is empty. Restoring it will clear your saved activities and reports.")
+        if missing:
+            lines.append(f"Missing sound files: {missing}. The default sound will play instead.")
+        if self.scheduler.session or self.scheduler.timers:
+            lines.append("Current focus sessions and timers will stop.")
+        lines.append("Restoring replaces every target, alarm, timer, and report entry, plus your settings.")
+        lines.append(f"Your data folder will keep one recovery copy in {backup_service.RECOVERY_PATH}.")
+        lines.append("Choose focus music again after restoring. Backups omit private song paths.")
+        self.confirm("Restore this backup?", "\n\n".join(lines), "Restore", lambda: self._restore(data))
+
+    def _restore(self, data: dict) -> None:
+        try:
+            with self.scheduler.prepare_restore():
+                backup_service.restore_backup(self.app.repo, self.app.library, data)
         except (BackupError, sqlite3.Error) as error:
             self.show_error("Backup could not be restored", f"{error} Your current data was not changed.")
             return
+        for name in list(self._editors):
+            self.close_editor(name)
         self.app.apply_preferences()
         self.scheduler.reset_runtime()
         self.reload_views()
@@ -657,7 +731,13 @@ class ProductimeWindow(Adw.ApplicationWindow):
             dialog.set_response_appearance("confirm", Adw.ResponseAppearance.DESTRUCTIVE)
         dialog.set_default_response("cancel")
         dialog.set_close_response("cancel")
-        dialog.connect("response", lambda _d, response: on_confirm() if response == "confirm" else None)
+
+        def respond(dialog, response):
+            dialog.disconnect(handler)
+            if response == "confirm":
+                on_confirm()
+
+        handler = dialog.connect("response", respond)
         self.last_confirm = dialog
         dialog.present(self)
         return dialog
@@ -675,9 +755,14 @@ class ProductimeWindow(Adw.ApplicationWindow):
 
     def _on_close_request(self, _window) -> bool:
         """Closing hides the window while timers or alarms still need the process alive."""
+        if not self.goodbye(self._close_now):
+            self._close_now()
+        return True
+
+    def _close_now(self):
         if not (self.keep_running_when_closed() and self.scheduler.has_background_work()):
-            self.teardown()
-            return False
+            self.app.close_window()
+            return
         self.set_visible(False)
         if not self._told_background:
             self._told_background = True
@@ -687,7 +772,6 @@ class ProductimeWindow(Adw.ApplicationWindow):
                 "Timers and alarms keep working. Open Productime again to bring the window back.",
                 buttons=((f"Open {APP_NAME}", "app.present", None),),
             )
-        return True
 
     def teardown(self) -> None:
         """Detach from the services before the window goes away.
@@ -695,6 +779,8 @@ class ProductimeWindow(Adw.ApplicationWindow):
         GTK 4 emits "destroy" only when the last reference drops, and Python keeps
         references alive, so cleanup cannot wait for that signal.
         """
+        self.splash.cancel()
+        self._animation_settings.disconnect(self._animation_handler)
         self.scheduler.unsubscribe(self._on_scheduler_changed)
         self.app.theme.unsubscribe(self._sync_tools)
         if self._tick_id:

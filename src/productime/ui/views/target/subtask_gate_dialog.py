@@ -129,19 +129,21 @@ class SubtaskGateDialog(AppDialog):
     def complete(self) -> None:
         try:
             self._scheduler.complete_subtask()
+            self._window.app.audio.interact("success")
         except (SchedulerError, InvalidTransition) as error:
             self._show_error(str(error))
 
     def snooze(self, minutes: int) -> None:
         try:
             self._scheduler.snooze_session(minutes)
+            self._window.app.audio.interact("pause")
         except (SchedulerError, InvalidTransition, ValueError) as error:
             self._show_error(str(error))
 
     def quit_target(self) -> None:
         self._window.confirm(
             "Quit this target?",
-            "Your progress is saved. You can resume the target later from Today.",
+            "Your progress is saved. You can resume the target later from Target.",
             "Quit Target",
             self._scheduler.quit_session,
         )

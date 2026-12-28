@@ -11,11 +11,15 @@ jobs:
   test:
     runs-on: ubuntu-latest
     container: fedora:44
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [app, packages]
     steps:
       - name: Install system libraries and tools
         run: >
           dnf -y install
-          git tar gzip
+          git tar gzip rpm-build redhat-rpm-config hicolor-icon-theme
           python3 python3-gobject python3-cairo
           gtk4 libadwaita adwaita-icon-theme
           gstreamer1 gstreamer1-plugins-base gstreamer1-plugins-good
@@ -32,30 +36,63 @@ jobs:
           chown -R ci:ci .
 
       - name: Lint
-        run: su ci -c "ruff check src tests scripts"
+        run: su ci -c "ruff check src tests scripts && ruff format --check src tests scripts"
 
       - name: Em dash check
         run: su ci -c "python3 scripts/check-emdash.py"
 
       - name: Unit tests
+        if: matrix.suite == 'app'
         run: su ci -c "python3 -m unittest discover -s tests/unit -v"
 
       - name: Integration tests
+        if: matrix.suite == 'app'
         # The search provider tests talk to a real session bus, which a container does not have.
         run: su ci -c "dbus-run-session -- python3 -m unittest discover -s tests/integration -v"
 
       - name: Native GTK 4 UI tests (headless)
+        if: matrix.suite == 'app'
         run: su ci -c 'export XDG_RUNTIME_DIR="$(mktemp -d)" && scripts/run-ui-tests.sh'
 
-      - name: Installer and desktop entry
+      - name: Build and verify the source archive and RPM
+        if: matrix.suite == 'packages'
+        run: |
+          su ci -c 'SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" scripts/build-fedora.sh'
+          (cd dist && sha256sum --check SHA256SUMS)
+          rpm -U --test dist/*.rpm
+          root="$(mktemp -d)"
+          rpm --root "$root" --initdb
+          rpm --root "$root" -i --nodeps --noscripts "$PWD"/dist/*.rpm
+          desktop-file-validate "$root/usr/share/applications/org.productime.Productime.desktop"
+          test -x "$root/usr/bin/productime"
+          test -s "$root/usr/share/productime/Assets/ui-water-drop.wav"
+          rpm --root "$root" -e --nodeps --noscripts productime
+          test ! -e "$root/usr/bin/productime"
+
+      - name: Install, launch, update and uninstall from the archive
+        if: matrix.suite == 'packages'
+        run: |
+          su ci -c 'export XDG_RUNTIME_DIR="$(mktemp -d)" && scripts/run-ui-tests.sh -- scripts/test-package.sh dist/*.tar.gz'
+
+      - name: Measure both modes and exercise 30 reopen cycles
+        if: matrix.suite == 'packages' && startsWith(github.ref, 'refs/heads/release/')
         run: |
           su ci -c '
             set -e
-            export HOME="$(mktemp -d)"
-            scripts/install-local.sh
-            desktop-file-validate "$HOME/.local/share/applications/org.productime.Productime.desktop"
-            scripts/install-local.sh --uninstall
+            export XDG_RUNTIME_DIR="$(mktemp -d)"
+            for mode in "" "--lightweight"; do
+              echo "Mode $mode"
+              scripts/run-ui-tests.sh -- python3 tests/ui/measure.py $mode
+              scripts/run-ui-tests.sh -- python3 tests/ui/measure.py $mode --cycles
+            done
           '
 
-      - name: Build release tarball
-        run: su ci -c "scripts/build-fedora.sh"
+      - uses: actions/upload-artifact@v4
+        if: matrix.suite == 'packages'
+        with:
+          name: productime-fedora-44
+          path: |
+            dist/*.tar.gz
+            dist/*.rpm
+            dist/SHA256SUMS
+          if-no-files-found: error

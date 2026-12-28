@@ -1,213 +1,239 @@
 <div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/branding/wordmark-dark.png">
+    <img src="docs/branding/wordmark.png" width="460" alt="Productime. Make time productive.">
+  </picture>
 
-<img src="packaging/icons/hicolor/256x256/apps/org.productime.Productime.png" width="128" alt="Productime app icon">
+  <p>Plan a study session, work through each subtask and see where your time went.<br>
+  A native, offline-first desktop app for Fedora and GNOME.</p>
 
-# Productime
+  <a href="https://github.com/HikariReiziq/Productime/releases/download/v2.0.0/productime-2.0.0-1.fc44.noarch.rpm"><img alt="Download Productime 2.0.0 for Fedora 44, RPM" src="https://img.shields.io/badge/Download_for_Fedora_44-2.0.0_RPM-2461EE?style=for-the-badge&amp;logo=fedora&amp;logoColor=white"></a>
 
-**Focus targets, alarms that make you get up, timers with your own music, and a weekly report.**<br>
-An open source, native desktop app for Fedora Linux.
+  <p><a href="https://github.com/HikariReiziq/Productime/releases/download/v2.0.0/productime-2.0.0.tar.gz">Install without admin access (.tar.gz)</a> ·
+  <a href="https://github.com/HikariReiziq/Productime/releases/download/v2.0.0/SHA256SUMS">SHA256SUMS</a> ·
+  <a href="https://github.com/HikariReiziq/Productime/releases/latest">Latest release</a> ·
+  <a href="#install">Installation guide</a></p>
 
-[![Fedora](https://img.shields.io/badge/Fedora-44-51A2DA?logo=fedora&logoColor=white)](https://fedoraproject.org/workstation/)
-[![GNOME](https://img.shields.io/badge/GNOME-Wayland-4A86CF?logo=gnome&logoColor=white)](https://www.gnome.org/)
-[![Python](https://img.shields.io/badge/Python-3.14-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![GTK](https://img.shields.io/badge/GTK_4-libadwaita-7FE719?logo=gtk&logoColor=black)](https://www.gtk.org/)
-[![GStreamer](https://img.shields.io/badge/GStreamer-audio-FF3131?logo=gstreamer&logoColor=white)](https://gstreamer.freedesktop.org/)
-[![SQLite](https://img.shields.io/badge/SQLite-WAL-003B57?logo=sqlite&logoColor=white)](https://www.sqlite.org/)
-<br>
-[![Open source](https://img.shields.io/badge/open_source-yes-0B6B45)](#open-source-and-license)
-[![License: MIT](https://img.shields.io/badge/license-MIT-1F5FEA)](LICENSE)
-[![CI](https://github.com/HikariReiziq/Productime/actions/workflows/ci.yml/badge.svg)](https://github.com/HikariReiziq/Productime/actions/workflows/ci.yml)
+  <a href="docs/previews/productime-demo.mp4"><img src="docs/demo.gif" width="880" alt="Pio welcomes you, then a research presentation becomes four timed tasks. The report shows one completed subtask."></a>
 
-<img src="docs/demo.gif" width="860" alt="Demo: planning a 6 hour target, starting a focus session, setting an alarm with a math mission, running the stopwatch, and reading the weekly report">
-
+  <p><a href="docs/previews/productime-demo.mp4"><strong>Watch the 23-second demo</strong></a> · 1080p MP4 · Sample session with time compressed</p>
 </div>
 
-## Background and problem
+## A session in Productime
 
-Students and developers who move to Fedora for study and coding lean on the clock app all day, and
-GNOME Clocks falls short for long focus sessions:
+Suppose you have two hours to prepare a presentation. Choose **Target**, enter the title and
+select **25 / 5**. Give each of the four batches a concrete goal, such as comparing the findings
+of three papers. The timeline shows exactly where the breaks fit. Switch between **Duration**
+and **Clock** to check when you will finish.
 
-- **No custom sounds.** Alarms and timers cannot play your own music or audio files.
-- **Easy to miss.** A finished timer chimes once and goes quiet, so it slips past while you are deep
-  in code or away from the desk.
-- **No link between time and work.** There are no Pomodoro batches, no long rests, no rule that a
-  task is done before the break, and no record of what you actually finished.
-- **Heavy alternatives.** Most focus apps are Electron or web apps that take hundreds of MB of RAM
-  next to an IDE, an Android emulator, and a browser.
+![A four-batch research presentation in dark mode with the remaining time and the clock timeline](docs/screenshots/v2/focus.png)
 
-## Solution
+- **Start Focus** opens the countdown. Choose a local song in the editor to loop it during work.
+  It pauses for alerts and stops for breaks. Each batch starts the song from the beginning.
+- **Check off** the subtask to begin a break. If you need extra time, extend the batch up to
+  your snooze limit. The next batch waits until you are ready.
+- The final break chimes once at zero. Choose **Finish Target** when you want to close it.
+- **Report** shows targets and subtasks completed out of the total, time spent focusing and
+  how often you needed extensions. Switch between day, week and month or export CSV or JSON.
 
-Productime puts five tools in one small native window:
+<details>
+<summary>How the numbers work</summary>
 
-| Tool | What it does |
-|---|---|
-| **Today / Target** | Split a goal (say 6 hours) into Pomodoro batches (`25/5`, `50/10`, or custom) with a long rest every N batches. Give each batch one subtask and watch a live timeline (`6h` becomes `6h 40m` with rests), in minutes from the start or in clock time. A batch moves to its break only after you check off its subtask, and the next batch starts only when you say you are back. |
-| **Alarm** | Repeat days, your own sound looping until you act, snooze interval and limit, and one wake-up mission: type phrases exactly (pasting is blocked), solve math at Easy, Medium, or Hard, or click one button 20 to 200 times. |
-| **Stopwatch** | `Start / Lap`, `Pause / Lap`, `Resume / Clear`, with the gap between laps and the change against the previous lap. |
-| **Timer** | Hours, minutes, and seconds with your own music that loops until you stop it. |
-| **Report** | Completed subtasks and focus time per day or week, an interactive chart, and CSV or JSON export. |
+Each run keeps its original plan. Progress reflects work through the end of the selected period,
+even if you edit or remove a saved target later. Older logs without a plan still count toward
+focus time and recorded completions.
 
-When a break runs out, the sound loops and Productime asks whether you are ready for the next batch:
-start it, rest 5 more minutes within the snooze limit, or quit. The check button ends a break early
-after a confirmation. Quit the app at any moment and the running target and timers reopen paused at
-the exact time they had left.
+Focus time includes extra work and excludes pauses, breaks and standalone timers. Work across
+midnight is split by local day. The on-time rate counts completed subtasks that needed no extension.
+For example, three of four completed without an extension gives 75%.
 
-Creating or editing an item opens a full page beside the navigation rail, the way a phone clock app
-does. Details such as snooze, missions, long rests, and custom categories open small sheets with
-Cancel and Save. Icons carry the meaning, and hovering any of them shows what it does.
+The daily chart compares the plan with work on that day. Weekly and monthly charts put each
+planned batch on the day it started. Expand a target to see individual subtasks, or open
+**Focus by hour** on a daily report.
 
-## Screenshots
+</details>
 
-| Today | Create Target |
-|---|---|
-| ![Today view with planned targets](docs/screenshots/today-light.png) | ![Create Target page with the live batch timeline](docs/screenshots/create-target-light.png) |
-| **Focus session (dark)** | **Weekly report** |
-| ![Focus session with the countdown ring and batch timeline](docs/screenshots/focus-dark.png) | ![Weekly productivity report with chart](docs/screenshots/report-light.png) |
-| **Batch complete** | **Break is over (dark)** |
-| ![Batch complete dialog with check-off and snooze choices](docs/screenshots/gate-light.png) | ![Break is over dialog asking to start the next batch](docs/screenshots/ready-dark.png) |
-| **Timeline in clock time** | **Click mission (dark)** |
-| ![Focus session with the timeline in clock time](docs/screenshots/timeline-clock-light.png) | ![Ringing alarm with the click mission button and counter](docs/screenshots/click-mission-dark.png) |
-| **Alarms** | **New Alarm** |
-| ![Alarm list with repeat days, missions, and switches](docs/screenshots/alarm-light.png) | ![New Alarm page with repeat days and the mission slot](docs/screenshots/new-alarm-light.png) |
-| **Wake-up mission (dark)** | **Snooze** |
-| ![Mission sheet with Off, Typing, Math, and Click](docs/screenshots/mission-sheet-dark.png) | ![Snooze sheet with interval and limit](docs/screenshots/snooze-sheet-light.png) |
-| **Stopwatch (dark)** | **Timer** |
-| ![Stopwatch with lap gaps](docs/screenshots/stopwatch-dark.png) | ![Timers with a running countdown](docs/screenshots/timer-light.png) |
-| **Settings (dark)** | **Welcome** |
-| ![Settings dialog](docs/screenshots/settings-dark.png) | ![First launch welcome](docs/screenshots/welcome-light.png) |
+## Five tools in one window
 
-**Narrow window, 420 px:** the rail becomes a bottom bar and every page keeps fitting.
+| Mode | What you can do |
+| --- | --- |
+| Target | Plan Pomodoro batches, custom breaks and subtasks of up to 160 characters. |
+| Alarm | Schedule repeat days and limit snoozes. Choose a typing, math or click challenge to dismiss an alarm. |
+| Stopwatch | Record laps and compare each split with the previous one. |
+| Timer | Save multiple countdowns, expand one to a large display and choose its looping alert. |
+| Report | Compare planned and actual focus, review extra time and see timer history separately. |
 
-<p align="center">
-  <img src="docs/screenshots/compact-alarm-light.png" width="300" alt="New Alarm in a 420 px window, light theme">
-  &nbsp;&nbsp;
-  <img src="docs/screenshots/compact-target-dark.png" width="300" alt="Create Target in a 420 px window, dark theme">
-</p>
+### Screenshots
 
-## Tech stack
+| Create a target | Review the month |
+| --- | --- |
+| ![Study target with four named subtasks](docs/screenshots/v2/editor.png) | ![Monthly progress and focus chart](docs/screenshots/v2/month-display.png) |
+| **Alarm** | **Timer** |
+| ![Morning study and evening alarms](docs/screenshots/v2/alarm.png) | ![Large countdown in dark mode](docs/screenshots/v2/timer-display.png) |
 
-| Layer | Technology | Why |
-|---|---|---|
-| Language | Python 3.14, standard library only | Ships with Fedora; nothing to `pip install` |
-| Interface | GTK 4 and libadwaita through PyGObject | Native GNOME look, adaptive from 420 px to wide screens |
-| Styling | GTK CSS with light and dark tokens | Both themes checked against WCAG AA by the tests |
-| Drawing | Cairo | Countdown ring, batch timeline, report chart |
-| Audio | GStreamer `playbin` | Seamless in-process looping, released when silent |
-| Storage | SQLite in WAL mode | One local file, parameterized queries only |
-| Desktop | Gio notifications, D-Bus, systemd-logind, XDG autostart | Notification buttons, Activities search, sleep-aware timers, start at login |
-| Quality | `unittest`, `ruff`, headless mutter session | Unit, integration, and UI suites; the UI suite drives the real app |
+<details>
+<summary>See Pio, the stopwatch, settings and the compact layout</summary>
 
-No browser engine, no Electron, no Node.
+| Welcome | Target |
+| --- | --- |
+| ![Pio Focus and a message about time](docs/screenshots/v2/welcome.png) | ![A running target and saved plans](docs/screenshots/v2/home.png) |
+| **Break** | **Stopwatch** |
+| ![Pio resting after the first batch](docs/screenshots/v2/rest.png) | ![Lap times and split differences](docs/screenshots/v2/stopwatch.png) |
+| **Lightweight mode** | **Clear History** |
+| ![Animation and interaction settings disabled together](docs/screenshots/v2/settings.png) | ![History preview by date range](docs/screenshots/v2/history.png) |
 
-## Benefits
+<img src="docs/screenshots/v2/compact.png" width="280" alt="Target page at 420 pixels with navigation at the bottom">
 
-- **Light.** An idle window uses about 90 MB of RAM (`ps -o rss=` on Fedora 44), and nothing
-  repaints while it is hidden.
-- **Hard to miss.** Sounds loop until you respond, snooze has a limit, and a mission makes sure you
-  are awake before an alarm stops.
-- **Honest focus.** Breaks start only after you check off the subtask, the next batch waits until
-  you are back, and the report shows only work you really finished.
-- **Nothing lost.** Closing the app keeps the exact time left in a batch, break, snooze, or timer.
-- **Private.** Everything stays in a local SQLite file. Back it up to JSON, restore it, or export the
-  report to CSV with spreadsheet formula protection.
-- **At home in GNOME.** Notification buttons, dock quick actions, Activities search, start at login,
-  and light and dark themes.
-- **Accessible.** Full keyboard use, tooltips and screen reader names on every icon, and AA contrast.
+</details>
 
-## Get started
+## What changed in 2.0
 
-You need Fedora Workstation 44 or newer. Everything below is part of a default GNOME install:
+Pio greets you with a different thought about time on each ordinary launch. The message stays
+on the Target banner until you log focus time today. Click or press Escape to skip the two-second
+intro. Alerts, search results, quick actions and background starts bypass it.
+
+Watch the three welcome scenes in [Start Small](docs/previews/productime-start-small.mp4),
+[Find Your Focus](docs/previews/productime-find-your-focus.mp4) and
+[Keep Growing](docs/previews/productime-keep-growing.mp4). The app draws them locally with Cairo.
+
+### Lightweight mode
+
+Turn on **Settings → Appearance → Lightweight mode** to stop decorative animations and interaction
+sounds together. Your alarm, timer, batch alerts and focus music keep their own settings. Turn the
+switch off to restore your previous choices. The stopwatch refreshes ten times per second in this
+mode and still records laps using the system clock.
+
+For individual controls, select **Full**, **Reduced** or **Off** under **Motion**, disable
+**Welcome animation**, or change **Sound → Interaction sounds**. **Mute all sounds** also silences alerts.
+
+### Measured resource use
+
+| Scenario | Normal | Lightweight |
+| --- | ---: | ---: |
+| Idle on Target | 94.8 MiB | 85.4 MiB |
+| Six-batch focus session | 103.9 MiB | 89.4 MiB |
+| Focus with local PCM WAV playback | 107.9 MiB | 96.4 MiB |
+| Idle after using all five modes | 118.0 MiB | 111.2 MiB |
+| CPU while idle on Target | 0.020% | 0.018% |
+| CPU with the stopwatch visible | 7.48% | 1.46% |
+
+These are observations from separate Productime processes on Fedora 45 with Python 3.15,
+a headless Wayland session, the Cairo renderer and a silent GStreamer output. The table
+shows resident memory (RSS) and process CPU sampled over three seconds after each view
+settled. Hardware, screen size, audio codecs and the display backend affect the results.
+
+## Install
+
+Productime targets Fedora Workstation 44 or newer with GNOME. The interface is in English.
+Choose one installation method. Back up your data before an upgrade.
+
+### Fedora RPM
+
+Download the [RPM](https://github.com/HikariReiziq/Productime/releases/download/v2.0.0/productime-2.0.0-1.fc44.noarch.rpm)
+and [SHA256SUMS](https://github.com/HikariReiziq/Productime/releases/download/v2.0.0/SHA256SUMS)
+into the same folder. Open a terminal there and check that verification reports `OK`.
 
 ```bash
-sudo dnf install python3-gobject gtk4 libadwaita gstreamer1-plugins-good python3-cairo libnotify
+sha256sum --check --ignore-missing SHA256SUMS
+sudo dnf install ./productime-2.0.0-1.fc44.noarch.rpm
 ```
 
-Run it straight from a checkout:
+Open **Productime** from the app grid. Use the same command with a newer RPM to update.
+To uninstall, run `sudo dnf remove productime`.
+
+### Per-user installation
+
+Download the [archive](https://github.com/HikariReiziq/Productime/releases/download/v2.0.0/productime-2.0.0.tar.gz)
+and [SHA256SUMS](https://github.com/HikariReiziq/Productime/releases/download/v2.0.0/SHA256SUMS)
+into the same folder. Check for `OK` before extracting.
+
+```bash
+sha256sum --check --ignore-missing SHA256SUMS
+tar -xzf productime-2.0.0.tar.gz
+cd productime-2.0.0
+./scripts/install-local.sh
+```
+
+The installer writes to your user profile. To update, run it from the new archive. To uninstall
+while keeping your data, run `./scripts/install-local.sh --uninstall` from the extracted folder.
+
+If the installer reports missing libraries, the Fedora packages are `python3` (3.14 or newer),
+`python3-gobject`, `python3-cairo`, `gtk4`, `libadwaita`, `gstreamer1`,
+`gstreamer1-plugins-base`, `gstreamer1-plugins-good` and `libnotify`.
+
+## Your data and your time
+
+Productime works without an account. The database, imported sounds and recovery copy live under
+`~/.local/share/productime/` by default. A custom `XDG_DATA_HOME` changes that location.
+
+- **Save Backup** in **Settings → Data and Backup** exports a JSON file. It contains activities,
+  reports, sound references and settings. Choose your local focus songs again after a restore.
+  Audio files, private focus music paths and live countdowns stay out of portable backups.
+- **Restore Backup** checks the file (up to 64 MiB) and shows a summary before replacing data.
+  Restoring stops active sessions. An empty backup can clear all activities. Productime first
+  saves one recovery copy at `recovery/before-restore.json`. Restore that copy to undo the change.
+  If saving it fails, the original data stays in place.
+- **Clear History** lets you review a day, month, year, custom range or all history through today.
+  Save a backup first if you might need those entries again. Current sessions and saved items
+  stay intact. Partial batches left after deletion are excluded from the on-time rate.
+
+**Alarms require Productime to be running.** Enable **Start at login** and **Keep running when
+closed** to let pending alarms work in the background. The app rings once for an active alarm
+crossed during sleep or a forward clock change. Timers, focus sessions and the stopwatch count
+time asleep and ignore calendar clock adjustments.
+
+Targets and timers reopen paused after a normal quit. During a countdown, Productime saves progress
+every 30 seconds and on state changes. A crash can lose progress since the last save. Stopwatch
+laps last until you quit.
+
+<details>
+<summary>Keyboard shortcuts and GNOME integration</summary>
+
+| Keys | Action |
+| --- | --- |
+| Ctrl+1 through Ctrl+5 | Target, Alarm, Stopwatch, Timer, Report |
+| Ctrl+N | Create an item in the current mode |
+| Tab, Shift+Tab, Enter, Space | Move between and activate controls |
+| Escape | Skip the intro, close an editor or collapse a ringing alert to its bar |
+| Left, Right, Home, End | Explore a report chart |
+| Ctrl+Q | Quit Productime |
+
+Right-click the dock icon for quick actions. GNOME search can find saved targets and timers when
+the search provider is installed. Log out and back in once after installation if needed.
+The typing challenge accepts one character per key press. Input methods that commit several
+characters together are treated like a paste.
+
+</details>
+
+## Development
+
+[![CI](https://github.com/HikariReiziq/Productime/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/HikariReiziq/Productime/actions/workflows/ci.yml)
+
+The app uses Python, GTK 4, libadwaita, Cairo, GStreamer and SQLite. Use Fedora's system Python.
+The UI tests run the native app under a private Wayland display with Mutter and D-Bus.
 
 ```bash
 git clone https://github.com/HikariReiziq/Productime.git
 cd Productime
 ./scripts/run-dev.sh
-```
 
-Or install a launcher for the GNOME app grid. The installer never uses `sudo`:
-
-```bash
-./scripts/install-local.sh              # install to ~/.local
-./scripts/install-local.sh --uninstall  # remove it again, your data is kept
-```
-
-## Your data
-
-```
-~/.local/share/productime/productime.db   targets, subtasks, alarms, timers, report log
-~/.local/share/productime/sounds/         audio files you imported
-```
-
-The folder is readable only by you. **Settings > Data and Backup** saves everything to one `.json`
-file, restores it after a full check, or opens the folder. A backup holds your data but not imported
-audio files; a missing custom sound falls back to the default alarm.
-
-## GNOME integration
-
-- **Notifications** carry buttons: Stop (or Open Mission) and Snooze for alarms, Stop and Restart for
-  timers, Check Off and Snooze 5 min for a finished batch, and Start Batch N and Rest 5 min when a
-  break is over. Snooze and rest disappear once their limit is used.
-- **Start at login** starts Productime hidden; the window opens only when something needs you.
-- **Dock quick actions**: right-click the icon for New Target, New Alarm, New Timer, and Start
-  Stopwatch.
-- **Activities search**: type the name of a saved target or timer and start it from the result. Log
-  out and back in once after installing for the search provider to appear.
-
-Closing the window while something is running hides it instead of quitting; `Ctrl+Q` quits.
-
-## Keyboard
-
-| Keys | Action |
-|---|---|
-| `Ctrl+1` to `Ctrl+5` | Today, Alarm, Stopwatch, Timer, Report |
-| `Ctrl+N` | Create a target, alarm, or timer in the current view |
-| `Tab`, `Shift+Tab`, `Enter`, `Space` | Move between and activate controls |
-| `Escape` | Close a sheet, dialog, or Create page without saving |
-| `Left`, `Right`, `Home`, `End` | Read the points of the report chart |
-| `Ctrl+Q` | Quit |
-
-`Escape` never silences a ringing alarm, an expired timer, a batch waiting for check-off, or a break
-that is over. It
-collapses the alert to a bar at the top, and the sound keeps looping until you deal with it.
-
-## Development
-
-```bash
 ruff check src tests scripts
+ruff format --check src tests scripts
 python3 scripts/check-emdash.py
 python3 -m unittest discover -s tests/unit -v
-python3 -m unittest discover -s tests/integration -v
-scripts/run-ui-tests.sh        # real GTK app in a private headless Wayland session
-scripts/build-fedora.sh        # source tarball, SHA256SUMS, and an RPM when rpmbuild is present
+dbus-run-session -- python3 -m unittest discover -s tests/integration -v
+scripts/run-ui-tests.sh
+scripts/run-ui-tests.sh -- python3 tests/ui/measure.py
+scripts/run-ui-tests.sh -- python3 tests/ui/measure.py --lightweight
+scripts/build-fedora.sh
 ```
 
-```
-src/productime/domain/     pure logic: timeline math, session state machine, missions, validation
-src/productime/db/         SQLite schema and parameterized queries
-src/productime/services/   audio, scheduler, notifications, backup, GNOME integration
-src/productime/ui/         GTK 4 / libadwaita window, pages, sheets, and Cairo widgets
-```
+Add `--cycles` to either measurement command for 30 close and reopen cycles. The build creates
+a source archive and checksums in `dist/`, plus an RPM when `rpmbuild` is installed.
+See the [Pio artwork](docs/branding/) for icon and preview instructions.
 
-## Known limits
+## License and credits
 
-- The interface is in English.
-- The style follows One UI conventions; Samsung's own font is not included.
-- The typing mission accepts one character per key press, so input methods that commit several
-  characters at once are treated like a paste.
-- The stopwatch is not saved when the app closes; targets and timers are.
-- Alarms ring only while Productime runs. Turn on **Start at login** to keep that true after a
-  restart.
-
-## Open source and license
-
-Productime is open source. The code is released under the [MIT License](LICENSE): you may use,
-study, change, and share it. Issues and pull requests are welcome.
-
-The app icon and the alarm sounds in `Assets/` were supplied by the project owner and are not
-covered by the MIT License. Check their own terms before redistributing them.
+Productime's code is available under the [MIT License](LICENSE). The supplied audio files and
+their edits retain their own terms. Interface Chime and Urgent Tone use Mixkit samples 2576 and
+2976. The water effects use Joe Bou Khalil's *Liquid Surface Hydrodynamics* sample 566160.

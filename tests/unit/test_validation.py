@@ -58,7 +58,7 @@ def backup_payload():
                 "name": "Belajar Pemrograman Mobile",
                 "tag_label": "Study",
                 "tag_color": "purple",
-                "target_total_minutes": 240,
+                "target_total_minutes": 30,
                 "work_minutes": 25,
                 "short_break_minutes": 5,
                 "long_rest_enabled": 1,
@@ -249,6 +249,24 @@ class BackupValidationTests(unittest.TestCase):
         self.assertEqual(cleaned["alarms"][0]["repeat_days"], [1, 2, 3])
         self.assertEqual(cleaned["preferences"], {"theme": "dark", "volume": "80"})
 
+    def test_every_section_is_required_even_when_empty(self):
+        empty = backup_payload()
+        for section in (*v.MAX_ROWS, "preferences"):
+            empty[section].clear()
+        empty.update(version=2, target_runs=[], run_hours=[])
+        self.assertEqual(v.validate_backup(empty), empty)
+        for key in empty:
+            payload = empty.copy()
+            del payload[key]
+            with self.subTest(key=key), self.assertRaises(v.ValidationError):
+                v.validate_backup(payload)
+
+    def test_batch_ids_must_be_unique_across_targets(self):
+        payload = backup_payload()
+        payload["targets"].append(dict(payload["targets"][0], id="t2"))
+        with self.assertRaises(v.ValidationError):
+            v.validate_backup(payload)
+
     def test_wrong_format_or_version_is_rejected(self):
         for key, value in (("format", "other-app"), ("version", 99), ("version", "1")):
             payload = backup_payload()
@@ -263,6 +281,18 @@ class BackupValidationTests(unittest.TestCase):
 
     def test_corrupt_rows_are_rejected(self):
         mutations = [
+            lambda p: p.update(exported_at="2026-02-30T08:00:00"),
+            lambda p: p.update(version=1.0),
+            lambda p: p["targets"][0].update(target_total_minutes=240),
+            lambda p: p["targets"][0]["batches"][0].update(batch_index=2),
+            lambda p: p["targets"][0]["batches"][0].update(planned_work_minutes=10),
+            lambda p: p["targets"][0]["batches"][0].update(planned_break_minutes=0),
+            lambda p: p["targets"][0]["batches"][0].update(break_type="long"),
+            lambda p: p["targets"][0]["batches"][0].update(actual_work_seconds=1501),
+            lambda p: p["sounds"][0].update(id="bundled-digital"),
+            lambda p: p["sounds"][0].update(duration_seconds=float("inf")),
+            lambda p: p["focus_logs"][0].update(local_date_key="2026-02-31"),
+            lambda p: p["focus_logs"][0].update(ended_at="2026-01-01 25:00:00"),
             lambda p: p["targets"][0].update(work_minutes="25"),
             lambda p: p["targets"][0].update(status="deleted"),
             lambda p: p["targets"][0].update(id="../escape"),
@@ -316,6 +346,7 @@ class BackupValidationTests(unittest.TestCase):
             notify_targets="0",
             onboarding_done="1",
             timeline_clock="1",
+            lightweight_mode="1",
         )
 
         kept = v.validate_backup(payload)["preferences"]
@@ -325,7 +356,9 @@ class BackupValidationTests(unittest.TestCase):
             (kept["notify_alarms"], kept["notify_targets"], kept["onboarding_done"]), ("0", "0", "1")
         )
         self.assertEqual(kept["timeline_clock"], "1")
+        self.assertEqual(kept["lightweight_mode"], "1")
         for bad in (
+            {"lightweight_mode": "yes"},
             {"notify_alarms": "yes"},
             {"onboarding_done": "2"},
             {"theme": "blue"},

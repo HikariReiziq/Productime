@@ -4,6 +4,8 @@ from collections.abc import Callable, Sequence
 
 from gi.repository import Adw, Gtk, Pango
 
+from ..motion import Transition
+
 
 def set_accessible_label(widget: Gtk.Widget, text: str) -> None:
     widget.update_property([Gtk.AccessibleProperty.LABEL], [text])
@@ -162,6 +164,26 @@ def _pad_output(spin_button: Gtk.SpinButton, width: int) -> bool:
     return True
 
 
+class ClockBuffer(Gtk.EntryBuffer):
+    """Reject the whole edit when it would overflow a clock field, including paste."""
+
+    def __init__(self, high):
+        super().__init__()
+        self.high = high
+
+    def do_insert_text(self, position, chars, n_chars):
+        old = self.get_text()
+        candidate = old[:position] + chars[:n_chars] + old[position:]
+        if (
+            len(candidate) > 2
+            or not candidate.isascii()
+            or not candidate.isdigit()
+            or int(candidate) > self.high
+        ):
+            return 0
+        return Gtk.EntryBuffer.do_insert_text(self, position, chars, n_chars)
+
+
 def spin(
     low: int,
     high: int,
@@ -174,6 +196,8 @@ def spin(
     """A GNOME Clocks style number field: plus above, the value in the middle, minus below."""
     widget = Gtk.SpinButton.new_with_range(low, high, 1)
     widget.set_orientation(Gtk.Orientation.VERTICAL)
+    if big:
+        widget.get_delegate().set_buffer(ClockBuffer(high))
     widget.set_numeric(True)
     widget.set_value(value)
     widget.set_width_chars(2 if big else 3)
@@ -184,6 +208,15 @@ def spin(
         widget.add_css_class("big")
     if pad:
         widget.connect("output", _pad_output, pad)
+        _pad_output(widget, pad)
+    if big:
+        motion = Transition(widget)
+
+        def advance(field):
+            if field.get_mapped():
+                motion.play(180, lambda t: field.get_delegate().set_opacity(0.55 + 0.45 * t))
+
+        widget.connect("value-changed", advance)
     if on_change:
         widget.connect("value-changed", lambda w: on_change(w.get_value_as_int()))
     return widget
@@ -330,6 +363,10 @@ class ChoiceGroup(Gtk.Box):
         if not button.get_active():
             return
         self.previous, self._current = self._current, value
+        if self.get_mapped() and not self._quiet:
+            app = getattr(self.get_root(), "app", None)
+            if app:
+                app.audio.interact()
         if not self._quiet and self._on_change:
             self._on_change(value)
 

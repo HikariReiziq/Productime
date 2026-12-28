@@ -102,7 +102,11 @@ class SessionState:
 
     @property
     def in_final_rest(self) -> bool:
-        return self.is_final_batch and self.phase in (TargetPhase.RESTING, TargetPhase.PAUSED_REST)
+        return self.is_final_batch and self.phase in (
+            TargetPhase.RESTING,
+            TargetPhase.PAUSED_REST,
+            TargetPhase.AWAITING_FINAL_CONFIRMATION,
+        )
 
     @property
     def can_snooze(self) -> bool:
@@ -187,7 +191,7 @@ def advance(state: SessionState, elapsed_ms: int) -> SessionState:
         state = replace(state, remaining_ms=remaining)
         if remaining == 0:
             if state.is_final_batch:
-                return replace(state, phase=TargetPhase.COMPLETED, phase_total_ms=0)
+                return replace(state, phase=TargetPhase.AWAITING_FINAL_CONFIRMATION, phase_total_ms=0)
             # Work time must only start once the user is back, so the next batch waits.
             return replace(state, phase=TargetPhase.READY_FOR_NEXT, phase_total_ms=0)
         return state

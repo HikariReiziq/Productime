@@ -71,22 +71,22 @@ class ThemeContrastTests(unittest.TestCase):
     def test_design_surface_and_ink_values_match_the_specification(self):
         expected = {
             "light": {
-                "bg_canvas": "#F4F4F7",
+                "bg_canvas": "#F3F7FF",
                 "bg_surface": "#FFFFFF",
-                "text_primary": "#141417",
-                "text_secondary": "#4D4D57",
-                "text_muted": "#62626C",
-                "accent": "#1F5FEA",
-                "accent_text": "#1A56DB",
+                "text_primary": "#0B1D48",
+                "text_secondary": "#415372",
+                "text_muted": "#536581",
+                "accent": "#2461EE",
+                "accent_text": "#154FCA",
             },
             "dark": {
-                "bg_canvas": "#000000",
-                "bg_surface": "#17171A",
-                "text_primary": "#F4F4F7",
-                "text_secondary": "#C2C2CC",
-                "text_muted": "#9E9EA8",
-                "accent": "#1F5FEA",
-                "accent_text": "#8AB4FF",
+                "bg_canvas": "#0D1424",
+                "bg_surface": "#152137",
+                "text_primary": "#F2F7FF",
+                "text_secondary": "#C6D6EF",
+                "text_muted": "#A6BAD7",
+                "accent": "#2461EE",
+                "accent_text": "#96BEFF",
             },
         }
         for theme, values in expected.items():

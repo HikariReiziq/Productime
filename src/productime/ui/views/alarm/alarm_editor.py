@@ -328,6 +328,10 @@ class AlarmEditor(EditorPage):
         sheet.present_over(self.window)
 
     def save(self) -> None:
+        self.window.scheduler.poll()
+        if self._alarm and self.window.scheduler.is_alarm_locked(self._alarm.id):
+            self.show_error("Finish the alarm before editing it.")
+            return
         mode, count, difficulty = self.mission
         draft = AlarmDraft(
             name=self.name_entry.get_text(),
@@ -356,5 +360,6 @@ class AlarmEditor(EditorPage):
                 self.name_entry.grab_focus()
             return
         self.saved_alarm = saved
+        self.window.app.audio.interact("success")
         self.close()
         self.window.scheduler.refresh_alarms()

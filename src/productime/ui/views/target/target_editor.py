@@ -1,18 +1,29 @@
 """Create or edit a target on its own page: the plan on the left, the live vertical timeline on the right."""
 
 from collections.abc import Callable
+from pathlib import Path
 
 from gi.repository import Gtk
 
 from ....domain import target_engine
 from ....domain.formatters import format_minutes, format_snooze_limit
 from ....domain.models import SNOOZE_LIMIT_CHOICES, TAG_LABELS, Target, TargetConfig, TargetDraft
-from ....domain.validation import MAX_BATCHES, MAX_NAME_LENGTH, MAX_TAG_LENGTH, ValidationError, clean_text
+from ....domain.validation import (
+    MAX_BATCHES,
+    MAX_NAME_LENGTH,
+    MAX_SUBTASK_LENGTH,
+    MAX_TAG_LENGTH,
+    ValidationError,
+    clean_text,
+)
+from ....services.audio_service import AudioImportError, music_file, probe_duration
+from ...file_chooser import AUDIO_PATTERNS
 from ...widgets.controls import (
     ChoiceGroup,
     SettingRow,
-    clear_box,
     hbox,
+    icon_button,
+    make_button,
     set_accessible_label,
     spin,
     spin_value,
@@ -47,6 +58,57 @@ def every_text(every: int) -> str:
     return "Every batch" if every == 1 else f"Every {every} batches"
 
 
+class SubtaskEntry(Gtk.Box):
+    def __init__(self, index, initial, changed):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=5)
+        self.editor = Gtk.TextView(
+            wrap_mode=Gtk.WrapMode.WORD_CHAR,
+            accepts_tab=False,
+            left_margin=10,
+            right_margin=10,
+            top_margin=8,
+            bottom_margin=8,
+        )
+        self.buffer = self.editor.get_buffer()
+        self.counter = text_label("", "muted", "small")
+        label = text_label(f"Batch {index}", "secondary", "small")
+        label.set_hexpand(True)
+        self.append(hbox(6, label, self.counter))
+        scroll = Gtk.ScrolledWindow(
+            min_content_height=58, max_content_height=84, propagate_natural_height=True
+        )
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroll.add_css_class("subtask-input")
+        scroll.set_child(self.editor)
+        self.append(scroll)
+        set_accessible_label(self.editor, f"Batch {index}")
+        self.buffer.connect("insert-text", self._limit)
+        self.set_text(initial)
+        self._count()
+        self.buffer.connect("changed", lambda _b: self._changed(changed))
+
+    def _limit(self, buffer, location, text, _length):
+        room = MAX_SUBTASK_LENGTH - buffer.get_char_count()
+        if len(text) > room:
+            buffer.stop_emission_by_name("insert-text")
+            if room > 0:
+                buffer.insert(location, text[:room])
+
+    def _count(self):
+        count = self.buffer.get_char_count()
+        self.counter.set_text(f"{count}/{MAX_SUBTASK_LENGTH}" if count >= 120 else "")
+
+    def _changed(self, changed):
+        self._count()
+        changed()
+
+    def set_text(self, text):
+        self.buffer.set_text(text[:MAX_SUBTASK_LENGTH])
+
+    def get_text(self):
+        return self.buffer.get_text(*self.buffer.get_bounds(), True).replace("\n", " ")
+
+
 class TargetEditor(EditorPage):
     def __init__(
         self, window, target: Target | None = None, on_saved: Callable[[Target], None] | None = None
@@ -56,7 +118,7 @@ class TargetEditor(EditorPage):
         self._repo = window.app.repo
         self._target = target
         self._on_saved = on_saved
-        self.subtask_entries: list[Gtk.Entry] = []
+        self.subtask_entries: list[SubtaskEntry] = []
         self.saved_target: Target | None = None
         self.sheet: OptionSheet | None = None
         # Choices to return to when a sheet opened by a Custom chip is cancelled.
@@ -152,6 +214,7 @@ class TargetEditor(EditorPage):
             vbox(10, section_title("productime-custom-symbolic", "Category"), self.tag_group),
             plan,
             self.sound_picker.as_card("Batch end sound"),
+            self._music_card(target),
             subtasks,
         )
         form.set_hexpand(True)
@@ -171,6 +234,92 @@ class TargetEditor(EditorPage):
     def set_compact(self, compact: bool) -> None:
         orientation = Gtk.Orientation.VERTICAL if compact else Gtk.Orientation.HORIZONTAL
         self.columns.set_orientation(orientation)
+
+    def _music_card(self, target):
+        self.music_path = target.music_path if target else None
+        self.music_name = text_label("", "body-strong", ellipsize=True)
+        self.music_name.set_hexpand(True)
+        self.music_choose = make_button(
+            "Choose song", "secondary", on_click=self._choose_music, icon="document-open-symbolic"
+        )
+        self.music_preview = icon_button(
+            "media-playback-start-symbolic", "Play song", on_click=self._preview_music
+        )
+        self.music_clear = icon_button(
+            "window-close-symbolic", "Remove song", on_click=lambda: self._set_song(None)
+        )
+        self.music_volume = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 5)
+        self.music_volume.set_hexpand(True)
+        self.music_volume.set_value(target.music_volume if target else 40)
+        self.music_volume.set_draw_value(True)
+        self.music_volume.set_digits(0)
+        self.music_volume.set_value_pos(Gtk.PositionType.RIGHT)
+        set_accessible_label(self.music_volume, "Music volume")
+        self.music_controls = vbox(
+            8,
+            hbox(6, self.music_name, self.music_preview, self.music_clear),
+            hbox(8, text_label("Volume", "secondary"), self.music_volume),
+        )
+        self.music_choose.set_halign(Gtk.Align.START)
+        card = vbox(
+            10,
+            section_title("audio-x-generic-symbolic", "Focus music"),
+            text_label(
+                "Loop a local song while you work. Music stops during breaks.", "secondary", wrap=True
+            ),
+            self.music_choose,
+            self.music_controls,
+        )
+        card.add_css_class("card")
+        self._show_song()
+        self.connect("unmap", lambda _w: self._stop_music_preview())
+        return card
+
+    def _choose_music(self):
+        self.window.app.file_chooser.open_file(
+            self.window, "Choose focus music", "Audio files", AUDIO_PATTERNS, self._set_song
+        )
+
+    def _show_song(self):
+        self.music_controls.set_visible(bool(self.music_path))
+        self.music_name.set_text(Path(self.music_path).name if self.music_path else "")
+        self.music_name.set_tooltip_text(self.music_path)
+
+    def _set_song(self, path):
+        self._stop_music_preview()
+        if path:
+            try:
+                probe_duration(music_file(path))
+            except AudioImportError as error:
+                self.show_error(str(error))
+                return
+        self.music_path = str(path) if path else None
+        self._show_song()
+
+    def _stop_music_preview(self):
+        if self.music_preview.get_icon_name() == "media-playback-stop-symbolic":
+            self.window.app.audio.stop_preview()
+
+    def _preview_music(self):
+        if self.music_preview.get_icon_name() == "media-playback-stop-symbolic":
+            self._stop_music_preview()
+            return
+
+        def done():
+            self.music_preview.set_icon_name("media-playback-start-symbolic")
+            self.music_preview.set_tooltip_text("Play song")
+            set_accessible_label(self.music_preview, "Play song")
+
+        if self.window.app.audio.alert_sound_id:
+            return
+        try:
+            self.window.app.audio.preview_music(Path(self.music_path), self.music_volume.get_value(), done)
+        except AudioImportError as error:
+            self.show_error(str(error))
+            return
+        self.music_preview.set_icon_name("media-playback-stop-symbolic")
+        self.music_preview.set_tooltip_text("Stop song")
+        set_accessible_label(self.music_preview, "Stop song")
 
     def current_config(self) -> TargetConfig:
         preset = self.pomodoro_group.get_value()
@@ -228,17 +377,14 @@ class TargetEditor(EditorPage):
     def _set_subtask_count(self, count: int) -> None:
         if count == len(self.subtask_entries):
             return
-        kept = list(self.subtask_titles()) or list(self._initial_titles)
-        clear_box(self.subtask_box)
-        self.subtask_entries = []
-        for index in range(1, count + 1):
-            entry = Gtk.Entry()
-            entry.set_max_length(MAX_NAME_LENGTH)
-            entry.set_placeholder_text(f"Batch {index}: what will it deliver?")
-            set_accessible_label(entry, f"Batch {index}")
-            if index <= len(kept):
-                entry.set_text(kept[index - 1])
-            entry.connect("changed", lambda _e: self._update_timeline())
+        self._initial_titles[: len(self.subtask_entries)] = self.subtask_titles()
+        while len(self.subtask_entries) > count:
+            self.subtask_box.remove(self.subtask_entries.pop())
+        for index in range(len(self.subtask_entries), count):
+            title = self._initial_titles[index] if index < len(self._initial_titles) else ""
+            entry = SubtaskEntry(index + 1, title, self._update_timeline)
+            if self.get_mapped():
+                entry.add_css_class("entry-arrival")
             self.subtask_entries.append(entry)
             self.subtask_box.append(entry)
 
@@ -384,6 +530,8 @@ class TargetEditor(EditorPage):
             snooze_limit=self.snooze_limit,
             sound_id=self.sound_picker.get_sound_id(),
             subtask_titles=self.subtask_titles(),
+            music_path=self.music_path,
+            music_volume=int(self.music_volume.get_value()),
         )
         try:
             if self._target is None:
@@ -397,6 +545,7 @@ class TargetEditor(EditorPage):
                 self.name_entry.grab_focus()
             return
         self.saved_target = saved
+        self.window.app.audio.interact("success")
         self.close()
         if self._on_saved:
             self._on_saved(saved)

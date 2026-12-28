@@ -79,6 +79,7 @@ class TimerEditor(EditorPage):
                 self.name_entry.grab_focus()
             return
         self.saved_timer = saved
+        self.window.app.audio.interact("success")
         self.close()
         if self._on_saved:
             self._on_saved(saved)

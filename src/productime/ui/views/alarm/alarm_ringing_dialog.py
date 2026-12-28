@@ -7,6 +7,7 @@ from gi.repository import Gdk, Gtk
 from ....domain.formatters import format_alarm_time
 from ....domain.mission_engine import is_single_keystroke_edit
 from ....services.scheduler_service import SchedulerError
+from ...motion import PioBadge
 from ...widgets.controls import (
     AppDialog,
     make_button,
@@ -145,6 +146,7 @@ class AlarmRingingDialog(AppDialog):
         snooze_box.add_css_class("form-section")
 
         for child in (
+            PioBadge("alarm", 78, animate=True),
             self.time_label,
             self.name_label,
             self.mission_box,
@@ -177,8 +179,7 @@ class AlarmRingingDialog(AppDialog):
         if clicking:
             needed = entry.clicks_needed
             self.click_instruction.set_text(f"Click the button {needed} times to stop the alarm.")
-            self.click_counter.set_text(f"{entry.clicks_done} / {needed}")
-            self.click_progress.set_fraction(entry.clicks_done / needed)
+            self._update_click_progress(entry)
             if self._shown_index != -2:
                 self._shown_index = -2
                 self.click_button.grab_focus()
@@ -237,21 +238,29 @@ class AlarmRingingDialog(AppDialog):
             self._set_feedback("Correct. One more to go.", error=False)
             self.refresh()
 
+    def _update_click_progress(self, entry) -> None:
+        self.click_counter.set_text(f"{entry.clicks_done} / {entry.clicks_needed}")
+        self.click_progress.set_fraction(entry.clicks_done / entry.clicks_needed)
+
     def register_click(self) -> None:
         try:
-            self._scheduler.register_click(self.alarm_id)
+            result = self._scheduler.register_click(self.alarm_id)
+            if not result.finished:
+                self._update_click_progress(self._entry())
         except SchedulerError as error:
             self._set_feedback(str(error), error=True)
 
     def stop(self) -> None:
         try:
             self._scheduler.stop_alarm(self.alarm_id)
+            self._window.app.audio.interact("pause")
         except SchedulerError as error:
             self._set_feedback(str(error), error=True)
 
     def snooze(self) -> None:
         try:
             self._scheduler.snooze_alarm(self.alarm_id)
+            self._window.app.audio.interact("pause")
         except SchedulerError as error:
             self.snooze_status.set_text(str(error))
             self.snooze_status.add_css_class("error-text")

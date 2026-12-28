@@ -5,6 +5,7 @@ from gi.repository import GLib, Gtk, Pango
 from ....domain.alarm_schedule import WEEKDAY_SHORT, describe_repeat, format_relative
 from ....domain.formatters import format_alarm_time
 from ....domain.models import Alarm
+from ...motion import PioBadge
 from ...widgets.controls import (
     chip,
     clear_box,
@@ -43,7 +44,7 @@ class AlarmView(Gtk.Box):
             "New Alarm", "primary", on_click=self.create, icon="list-add-symbolic"
         )
         header = wrap_row(
-            vbox(2, text_label("Alarm", "page-title"), self.summary_label),
+            hbox(12, PioBadge("alarm", 64), vbox(2, text_label("Alarm", "page-title"), self.summary_label)),
             self.create_button,
             spacing=12,
             spread=True,
@@ -88,6 +89,7 @@ class AlarmView(Gtk.Box):
 
     def _render(self, alarms: list[Alarm]) -> None:
         clear_box(self.list_box)
+        self._previous_ids = set(self.cards)
         self.cards = {}
         upcoming = self.scheduler.next_alarm()
         if upcoming:
@@ -165,6 +167,8 @@ class AlarmView(Gtk.Box):
 
         card = vbox(4, hbox(12, time_label, switch), name, schedule, hbox(8, badges, actions))
         card.add_css_class("row-card")
+        if self._previous_ids and alarm.id not in self._previous_ids:
+            card.add_css_class("entry-arrival")
         card.add_css_class("alarm-card")
         if not alarm.enabled:
             card.add_css_class("off")
@@ -194,9 +198,11 @@ class AlarmView(Gtk.Box):
         GLib.idle_add(self.set_enabled, alarm_id, switch.get_active())
 
     def set_enabled(self, alarm_id: str, enabled: bool) -> bool:
+        self.scheduler.poll()
         if not self.scheduler.is_alarm_locked(alarm_id):
             self.repo.set_alarm_enabled(alarm_id, enabled)
             self.scheduler.refresh_alarms()
+            self.window.app.audio.interact()
         return False
 
     def edit(self, alarm: Alarm) -> None:
@@ -212,8 +218,10 @@ class AlarmView(Gtk.Box):
         )
 
     def delete(self, alarm_id: str) -> None:
+        self.scheduler.poll()
         if self.scheduler.is_alarm_locked(alarm_id):
             self.window.toast("Stop or finish the ringing alarm before deleting it.")
             return
         self.repo.delete_alarm(alarm_id)
+        self.window.app.audio.interact("pause")
         self.scheduler.refresh_alarms()

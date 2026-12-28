@@ -154,6 +154,9 @@ class FakeAudio:
         self.alert_sound_id: str | None = None
         self.history: list[str] = []
 
+    def chime(self, sound_id):
+        self.history.append(f"chime:{sound_id}")
+
     def start_alert(self, sound_id):
         if sound_id != self.alert_sound_id:
             self.history.append(f"start:{sound_id}")

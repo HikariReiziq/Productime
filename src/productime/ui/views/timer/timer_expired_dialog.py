@@ -3,6 +3,7 @@
 from gi.repository import Gtk
 
 from ....services.scheduler_service import SchedulerError
+from ...motion import PioBadge
 from ...widgets.controls import AppDialog, make_button, text_label, wrap_row
 
 
@@ -26,7 +27,7 @@ class TimerExpiredDialog(AppDialog):
         self.restart_button = make_button("Restart Timer", "secondary", on_click=self.restart)
         actions = wrap_row(self.stop_button, self.restart_button, spacing=10)
         actions.set_halign(Gtk.Align.CENTER)
-        for child in (self.name_label, self.detail_label, actions):
+        for child in (PioBadge("clock", 84, animate=True), self.name_label, self.detail_label, actions):
             self.body.append(child)
         self.refresh()
 
@@ -40,9 +41,12 @@ class TimerExpiredDialog(AppDialog):
 
     def restart(self) -> None:
         self._act(self._scheduler.restart_timer)
+        if self._window.current == "timer":
+            self._window.view("timer").show_focus(self.timer_id)
 
     def _act(self, action) -> None:
         try:
             action(self.timer_id)
+            self._window.app.audio.interact("start" if action == self._scheduler.restart_timer else "pause")
         except SchedulerError as error:
             self._window.toast(str(error))

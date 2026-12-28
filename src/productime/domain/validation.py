@@ -2,6 +2,7 @@
 
 import re
 from dataclasses import replace
+from datetime import datetime
 
 from . import target_engine
 from .models import (
@@ -14,12 +15,14 @@ from .models import (
     SNOOZE_LIMIT_CHOICES,
     TAG_COLORS,
     AlarmDraft,
+    TargetConfig,
     TargetDraft,
     TimerDraft,
 )
 
 BACKUP_FORMAT = "productime-backup"
-BACKUP_VERSION = 1
+BACKUP_VERSION = 2
+MAX_SUBTASK_LENGTH = 160
 
 MAX_NAME_LENGTH = 80
 MAX_TAG_LENGTH = 24
@@ -39,8 +42,12 @@ PREFERENCE_RULES = {
     "theme": lambda v: v in ("system", "light", "dark"),
     "language": lambda v: v in ("en", "id"),
     "close_to_background": lambda v: v in _FLAG,
+    "motion": lambda v: v in ("full", "reduced", "off"),
+    "splash": lambda v: v in _FLAG,
+    "interaction_sounds": lambda v: v in _FLAG,
+    "lightweight_mode": lambda v: v in _FLAG,
     "muted": lambda v: v in _FLAG,
-    "volume": lambda v: v.isascii() and v.isdigit() and 0 <= int(v) <= 100,
+    "volume": lambda v: len(v) <= 3 and v.isascii() and v.isdigit() and 0 <= int(v) <= 100,
     "notify_alarms": lambda v: v in _FLAG,
     "notify_timers": lambda v: v in _FLAG,
     "notify_targets": lambda v: v in _FLAG,
@@ -51,7 +58,6 @@ PREFERENCE_RULES = {
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _SOUND_FILE_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}\.(" + "|".join(SOUND_EXTENSIONS) + r")$")
 _TIMESTAMP_RE = re.compile(r"^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}$")
-_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 
 
@@ -68,6 +74,8 @@ def clean_text(value: object, field: str, max_length: int = MAX_NAME_LENGTH) -> 
     text = _CONTROL_RE.sub("", value).strip()
     if not text:
         raise ValidationError(field, "This field cannot be empty.")
+    if re.search(r"[\ud800-\udfff]", text):
+        raise ValidationError(field, "This field contains invalid text.")
     if len(text) > max_length:
         raise ValidationError(field, f"Keep this under {max_length} characters.")
     return text
@@ -82,7 +90,7 @@ def _int_in(value: object, field: str, low: int, high: int) -> int:
 
 
 def _sound_id(value: object, field: str = "sound_id") -> str:
-    if not isinstance(value, str) or not _ID_RE.match(value):
+    if not isinstance(value, str) or not _ID_RE.fullmatch(value):
         raise ValidationError(field, "Choose a sound from the list.")
     return value
 
@@ -90,7 +98,7 @@ def _sound_id(value: object, field: str = "sound_id") -> str:
 def _snooze_limit(value: object) -> int | None:
     if value is None:
         return None
-    if isinstance(value, bool) or value not in SNOOZE_LIMIT_CHOICES:
+    if type(value) is not int or value not in SNOOZE_LIMIT_CHOICES:
         raise ValidationError("snooze_limit", "Choose a snooze limit from the list.")
     return value
 
@@ -114,6 +122,7 @@ def validate_target_draft(draft: TargetDraft) -> TargetDraft:
     _int_in(config.long_rest_every, "long_rest_every", 1, MAX_LONG_REST_EVERY)
     _int_in(config.long_rest_minutes, "long_rest_minutes", 1, MAX_BREAK_MINUTES)
 
+    _int_in(draft.music_volume, "music_volume", 0, 100)
     count = target_engine.batch_count(config)
     if count > MAX_BATCHES:
         raise ValidationError("work_minutes", f"This plan needs more than {MAX_BATCHES} batches.")
@@ -121,8 +130,8 @@ def validate_target_draft(draft: TargetDraft) -> TargetDraft:
     for index in range(1, count + 1):
         raw = draft.subtask_titles[index - 1] if index <= len(draft.subtask_titles) else ""
         cleaned = _CONTROL_RE.sub("", raw).strip() if isinstance(raw, str) else ""
-        if len(cleaned) > MAX_NAME_LENGTH:
-            raise ValidationError(f"subtask_{index}", f"Keep this under {MAX_NAME_LENGTH} characters.")
+        if len(cleaned) > MAX_SUBTASK_LENGTH:
+            raise ValidationError(f"subtask_{index}", f"Keep this under {MAX_SUBTASK_LENGTH} characters.")
         titles.append(cleaned or f"Batch {index}")
     return replace(
         draft,
@@ -185,7 +194,7 @@ def _row(value: object, section: str, keys: tuple[str, ...]) -> dict:
 
 
 def _backup_id(value: object, section: str) -> str:
-    if not isinstance(value, str) or not _ID_RE.match(value):
+    if not isinstance(value, str) or not _ID_RE.fullmatch(value):
         raise ValidationError(section, f"Backup section '{section}' holds an invalid id.")
     return value
 
@@ -195,13 +204,17 @@ def _optional_id(value: object, section: str) -> str | None:
 
 
 def _timestamp(value: object, section: str) -> str:
-    if not isinstance(value, str) or not _TIMESTAMP_RE.match(value):
-        raise ValidationError(section, f"Backup section '{section}' holds an invalid timestamp.")
-    return value
+    if isinstance(value, str) and _TIMESTAMP_RE.fullmatch(value):
+        try:
+            datetime.fromisoformat(value)
+            return value
+        except ValueError:
+            pass
+    raise ValidationError(section, f"Backup section '{section}' holds an invalid timestamp.")
 
 
 def _flag(value: object, section: str) -> int:
-    if value in (0, 1, True, False):
+    if isinstance(value, int) and value in (0, 1):
         return int(value)
     raise ValidationError(section, f"Backup section '{section}' holds an invalid flag.")
 
@@ -214,17 +227,18 @@ def _one_of(value: object, section: str, choices: tuple) -> str:
 
 def _backup_sound(raw: object) -> dict:
     row = _row(raw, "sounds", ("id", "display_name", "source_type", "file_path"))
-    if row["source_type"] != "custom":
+    sound_id = _backup_id(row["id"], "sounds")
+    if row["source_type"] != "custom" or sound_id.startswith("bundled-"):
         raise ValidationError("sounds", "Only custom sounds can be restored from a backup.")
     path = row["file_path"]
     # A bare generated filename only: restored rows must never point outside the sounds folder.
-    if not isinstance(path, str) or not _SOUND_FILE_RE.match(path):
+    if not isinstance(path, str) or not _SOUND_FILE_RE.fullmatch(path):
         raise ValidationError("sounds", "Backup holds an unsafe sound file name.")
     duration = row.get("duration_seconds", 0)
-    if isinstance(duration, bool) or not isinstance(duration, (int, float)) or duration < 0:
+    if isinstance(duration, bool) or not isinstance(duration, (int, float)) or not 0 <= duration <= 1e308:
         raise ValidationError("sounds", "Backup holds an invalid sound duration.")
     return {
-        "id": _backup_id(row["id"], "sounds"),
+        "id": sound_id,
         "display_name": clean_text(row["display_name"], "sounds"),
         "source_type": "custom",
         "file_path": path,
@@ -251,7 +265,7 @@ def _backup_batch(raw: object) -> dict:
     return {
         "id": _backup_id(row["id"], section),
         "batch_index": _int_in(row["batch_index"], section, 1, MAX_BATCHES),
-        "subtask_title": clean_text(row["subtask_title"], section),
+        "subtask_title": clean_text(row["subtask_title"], section, MAX_SUBTASK_LENGTH),
         "planned_work_minutes": _int_in(row["planned_work_minutes"], section, 1, MAX_WORK_MINUTES),
         "planned_break_minutes": _int_in(row["planned_break_minutes"], section, 0, MAX_BREAK_MINUTES),
         "break_type": _one_of(row["break_type"], section, ("none", "short", "long")),
@@ -288,10 +302,7 @@ def _backup_target(raw: object) -> dict:
     if not isinstance(batches_raw, list) or not 1 <= len(batches_raw) <= MAX_BATCHES:
         raise ValidationError(section, "Backup holds a target without valid batches.")
     batches = [_backup_batch(item) for item in batches_raw]
-    indexes = [b["batch_index"] for b in batches]
-    if len(set(indexes)) != len(indexes) or len({b["id"] for b in batches}) != len(batches):
-        raise ValidationError(section, "Backup holds duplicate batches for one target.")
-    return {
+    target = {
         "id": _backup_id(row["id"], section),
         "name": clean_text(row["name"], section),
         "tag_label": clean_text(row["tag_label"], section, 24),
@@ -309,6 +320,27 @@ def _backup_target(raw: object) -> dict:
         "updated_at": _timestamp(row.get("updated_at", "1970-01-01 00:00:00"), section),
         "batches": sorted(batches, key=lambda b: b["batch_index"]),
     }
+    config = TargetConfig(
+        target["target_total_minutes"],
+        target["work_minutes"],
+        target["short_break_minutes"],
+        bool(target["long_rest_enabled"]),
+        target["long_rest_every"],
+        target["long_rest_minutes"],
+    )
+    slots = target_engine.build_timeline(config)
+    if len(slots) != len(batches):
+        raise ValidationError(section, "The batch count does not match the target plan.")
+    for slot, batch in zip(slots, target["batches"], strict=True):
+        if (
+            batch["batch_index"] != slot.batch_index
+            or batch["planned_work_minutes"] != slot.work_minutes
+            or batch["planned_break_minutes"] != slot.break_minutes
+            or batch["break_type"] != slot.break_type
+            or batch["actual_work_seconds"] > slot.work_minutes * 60
+        ):
+            raise ValidationError(section, "A batch does not match its target plan.")
+    return target
 
 
 def _backup_snooze_limit(value: object, section: str) -> int | None:
@@ -348,9 +380,8 @@ def _backup_alarm(raw: object) -> dict:
         clicks = _int_in(row.get("mission_clicks", DEFAULT_CLICKS), section, MIN_CLICKS, MAX_CLICKS)
     except ValidationError as error:
         raise ValidationError(section, f"Backup section '{section}' holds an invalid alarm.") from error
-    if row["snooze_interval_minutes"] not in ALARM_SNOOZE_INTERVALS or isinstance(
-        row["snooze_interval_minutes"], bool
-    ):
+    interval = row["snooze_interval_minutes"]
+    if type(interval) is not int or interval not in ALARM_SNOOZE_INTERVALS:
         raise ValidationError(section, "Backup holds an invalid snooze interval.")
     return {
         "id": _backup_id(row["id"], section),
@@ -399,17 +430,19 @@ def _backup_log(raw: object) -> dict:
         ),
     )
     date_key = row["local_date_key"]
-    if not isinstance(date_key, str) or not _DATE_RE.match(date_key):
+    ended_at = _timestamp(row["ended_at"], section)
+    if date_key != ended_at[:10]:
         raise ValidationError(section, "Backup holds an invalid report date.")
     return {
         "id": _backup_id(row["id"], section),
         "source_type": _one_of(row["source_type"], section, ("target_batch", "timer")),
         "target_id": _optional_id(row.get("target_id"), section),
         "batch_id": _optional_id(row.get("batch_id"), section),
-        "title": clean_text(row["title"], section),
+        "run_id": _optional_id(row.get("run_id"), section),
+        "title": clean_text(row["title"], section, MAX_SUBTASK_LENGTH),
         "tag_label": clean_text(row.get("tag_label", "Focus"), section, 24),
         "started_at": _timestamp(row["started_at"], section),
-        "ended_at": _timestamp(row["ended_at"], section),
+        "ended_at": ended_at,
         "duration_seconds": _int_in(row["duration_seconds"], section, 0, 10**7),
         "subtask_completed": _flag(row["subtask_completed"], section),
         "local_date_key": date_key,
@@ -432,12 +465,13 @@ def validate_backup(payload: object) -> dict:
     if payload.get("format") != BACKUP_FORMAT:
         raise ValidationError("format", "This file is not a Productime backup.")
     version = payload.get("version")
-    if isinstance(version, bool) or version != BACKUP_VERSION:
+    if type(version) is not int or version not in (1, BACKUP_VERSION):
         raise ValidationError("version", "This backup was made by an unsupported version.")
 
     cleaned: dict = {"format": BACKUP_FORMAT, "version": BACKUP_VERSION}
+    cleaned["exported_at"] = _timestamp(payload.get("exported_at"), "exported_at")
     for section, parse in _SECTION_PARSERS.items():
-        rows = payload.get(section, [])
+        rows = payload.get(section)
         if not isinstance(rows, list) or len(rows) > MAX_ROWS[section]:
             raise ValidationError(section, f"Backup section '{section}' is malformed.")
         parsed = [parse(item) for item in rows]
@@ -445,7 +479,26 @@ def validate_backup(payload: object) -> dict:
             raise ValidationError(section, f"Backup section '{section}' holds duplicate ids.")
         cleaned[section] = parsed
 
-    preferences = payload.get("preferences", {})
+    batch_owners = {}
+    for target in cleaned["targets"]:
+        for batch in target["batches"]:
+            if batch["id"] in batch_owners:
+                raise ValidationError("targets", "Backup holds duplicate batch ids.")
+            batch_owners[batch["id"]] = target["id"]
+    # Logs outlive deleted targets and batches.
+    for log in cleaned["focus_logs"]:
+        owner = batch_owners.get(log["batch_id"])
+        if owner and log["target_id"] != owner:
+            raise ValidationError("focus_logs", "A report entry points to a different target's batch.")
+
+    if version == 1:
+        cleaned.update(target_runs=[], run_hours=[])
+        for log in cleaned["focus_logs"]:
+            log["run_id"] = None
+    else:
+        _validate_history(payload, cleaned)
+
+    preferences = payload.get("preferences")
     if not isinstance(preferences, dict):
         raise ValidationError("preferences", "Backup preferences are malformed.")
     kept = {}
@@ -458,3 +511,84 @@ def validate_backup(payload: object) -> dict:
         kept[key] = value
     cleaned["preferences"] = kept
     return cleaned
+
+
+def _validate_history(payload: dict, cleaned: dict) -> None:
+    runs, hours = payload.get("target_runs"), payload.get("run_hours")
+    if not isinstance(runs, list) or not isinstance(hours, list):
+        raise ValidationError("target_runs", "Backup is missing its target history.")
+    if max(len(runs), len(hours)) > MAX_ROWS["focus_logs"]:
+        raise ValidationError("target_runs", "Too many history entries.")
+    section = "target_runs"
+    by_id = {}
+    for value in runs:
+        row = _row(value, section, ("id", "target_id", "name", "tag", "started_at", "finished_at", "plan"))
+        run_id = _backup_id(row["id"], section)
+        plan = row["plan"]
+        if run_id in by_id or not isinstance(plan, list) or not 1 <= len(plan) <= MAX_BATCHES:
+            raise ValidationError(section, "Invalid target history or duplicate run.")
+        batches = []
+        for raw in plan:
+            batch = _row(raw, section, ("id", "title", "seconds"))
+            batches.append(
+                {
+                    "id": _backup_id(batch["id"], section),
+                    "title": clean_text(batch["title"], section, MAX_SUBTASK_LENGTH),
+                    "seconds": _int_in(batch["seconds"], section, 1, MAX_WORK_MINUTES * 60),
+                    **({"partial": 1} if _flag(batch.get("partial", 0), section) else {}),
+                }
+            )
+        if len({b["id"] for b in batches}) != len(batches):
+            raise ValidationError(section, "A historical plan has duplicate batches.")
+        by_id[run_id] = {
+            "id": run_id,
+            "target_id": _backup_id(row["target_id"], section),
+            "name": clean_text(row["name"], section),
+            "tag": clean_text(row["tag"], section, MAX_TAG_LENGTH),
+            "started_at": _timestamp(row["started_at"], section),
+            "finished_at": None if row["finished_at"] is None else _timestamp(row["finished_at"], section),
+            "plan": batches,
+        }
+    cleaned["target_runs"] = list(by_id.values())
+    cleaned["run_hours"] = []
+    seen = set()
+    section = "run_hours"
+    for raw in hours:
+        row = _row(
+            raw,
+            section,
+            ("run_id", "batch_index", "day", "hour", "work_ms", "extra_ms", "extensions", "completed"),
+        )
+        run_id = _backup_id(row["run_id"], section)
+        if run_id not in by_id:
+            raise ValidationError(section, "Activity has no matching target run.")
+        batch = _int_in(row["batch_index"], section, 1, len(by_id[run_id]["plan"]))
+        hour = _int_in(row["hour"], section, 0, 23)
+        day = _timestamp(f"{row['day']}T00:00:00", section)[:10]
+        key = (run_id, batch, day, hour)
+        if key in seen:
+            raise ValidationError(section, "Duplicate hourly activity.")
+        seen.add(key)
+        cleaned["run_hours"].append(
+            {
+                "run_id": run_id,
+                "batch_index": batch,
+                "day": day,
+                "hour": hour,
+                "work_ms": _int_in(row["work_ms"], section, 0, MAX_WORK_MINUTES * 60000),
+                "extra_ms": _int_in(row["extra_ms"], section, 0, 10**10),
+                "extensions": _int_in(row["extensions"], section, 0, 10**5),
+                "completed": _flag(row["completed"], section),
+            }
+        )
+    activity = {(rid, by_id[rid]["plan"][index - 1]["id"]) for rid, index, _, _ in seen}
+    for log in cleaned["focus_logs"]:
+        if log["run_id"]:
+            run = by_id.get(log["run_id"])
+            if (
+                not run
+                or log["target_id"] != run["target_id"]
+                or log["source_type"] != "target_batch"
+                or (log["run_id"], log["batch_id"]) not in activity
+            ):
+                raise ValidationError(section, "Report entry does not match its target history.")

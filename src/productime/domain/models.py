@@ -25,6 +25,7 @@ class TargetPhase(StrEnum):
     RESTING = "resting"
     PAUSED_REST = "paused_rest"
     # A break ran out: the next batch waits until the user says they are back.
+    AWAITING_FINAL_CONFIRMATION = "awaiting_final_confirmation"
     READY_FOR_NEXT = "ready_for_next"
     COMPLETED = "completed"
 
@@ -92,6 +93,8 @@ class Target:
     created_at: str
     updated_at: str
     batches: list[TargetBatch] = field(default_factory=list)
+    music_path: str | None = None
+    music_volume: int = 40
 
     @property
     def total_timeline_minutes(self) -> int:
@@ -110,6 +113,8 @@ class TargetDraft:
     snooze_limit: int | None
     sound_id: str
     subtask_titles: tuple[str, ...] = ()
+    music_path: str | None = None
+    music_volume: int = 40
 
 
 @dataclass
@@ -176,6 +181,47 @@ class FocusLog:
     subtask_completed: bool
     local_date_key: str
     target_name: str = ""
+    run_id: str | None = None
+
+
+@dataclass
+class BatchResult:
+    id: str
+    title: str
+    planned_seconds: int
+    actual_ms: int = 0
+    extra_ms: int = 0
+    extensions: int = 0
+    completed: bool = False
+    completed_in_period: bool = False
+    extended_before_end: bool = False
+    partial: bool = False
+
+    @property
+    def seconds(self):
+        return self.actual_ms // 1000
+
+    @property
+    def extra_seconds(self):
+        return self.extra_ms // 1000
+
+
+@dataclass
+class RunResult:
+    id: str
+    name: str
+    tag: str
+    started_at: str
+    completed: bool
+    batches: list[BatchResult]
+
+    @property
+    def seconds(self) -> int:
+        return sum(b.actual_ms for b in self.batches) // 1000
+
+    @property
+    def planned_seconds(self) -> int:
+        return sum(b.planned_seconds for b in self.batches)
 
 
 @dataclass(frozen=True)
@@ -188,3 +234,48 @@ class ReportSummary:
     bucket_labels: tuple[str, ...]
     bucket_seconds: tuple[int, ...]
     logs: tuple[FocusLog, ...]
+    runs: tuple[RunResult, ...] = ()
+    planned_buckets: tuple[int, ...] = ()
+
+    @property
+    def batches(self):
+        return [b for run in self.runs for b in run.batches]
+
+    @property
+    def targets_done(self):
+        return sum(run.completed for run in self.runs)
+
+    @property
+    def subtasks_done(self):
+        return sum(b.completed for b in self.batches)
+
+    @property
+    def subtasks_total(self):
+        return len(self.batches)
+
+    @property
+    def focus_seconds(self):
+        return sum(self.bucket_seconds)
+
+    @property
+    def timer_seconds(self):
+        return sum(log.duration_seconds for log in self.logs if log.source_type == "timer")
+
+    @property
+    def extra_seconds(self):
+        return sum(b.extra_ms for b in self.batches) // 1000
+
+    @property
+    def extensions(self):
+        return sum(b.extensions for b in self.batches)
+
+    @property
+    def extended_batches(self):
+        return sum(b.extensions > 0 or b.extra_seconds > 0 for b in self.batches)
+
+    @property
+    def on_time_percent(self):
+        finished = [b for b in self.batches if b.completed_in_period and not b.partial]
+        if not finished:
+            return None
+        return round(100 * sum(not b.extended_before_end for b in finished) / len(finished), 1)

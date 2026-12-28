@@ -28,6 +28,7 @@ from gtk_harness import NATIVE_PROBLEM, GtkAppTestCase, pump, pump_until, target
 from productime.domain.models import TargetPhase
 from productime.domain.target_engine import InvalidTransition
 from productime.paths import styles_dir
+from productime.ui import pio
 from productime.ui.main_window import NAV_ITEMS
 from productime.ui.tokens import hex_to_rgb, load_tokens
 from productime.ui.views.alarm.alarm_ringing_dialog import LIMIT_REACHED as ALARM_LIMIT_REACHED
@@ -66,6 +67,202 @@ def buttons_under(widget):
     return found
 
 
+class ProductimeTwoTests(GtkAppTestCase):
+    def test_clear_history_preview_cancel_confirm(self):
+        timer = self.repo.create_timer(timer_draft(duration_seconds=5))
+        self.scheduler.start_timer(timer.id)
+        self.advance(6)
+        self.scheduler.dismiss_timer(timer.id)
+        settings = self.open_settings()
+        self.activate_row(settings.history_row)
+        dialog = settings.history_dialog
+        self.assertIn("Finished timers  ·  1", dialog.summary.get_text())
+        dialog.period.set_selected(5)
+        self.assertFalse(dialog.delete.get_sensitive())
+        dialog.period.set_selected(6)
+        dialog.begin.set_text("2029-11-13")
+        self.assertFalse(dialog.delete.get_sensitive())
+        dialog.period.set_selected(2)
+        self.click(dialog.delete)
+        self.respond(self.window.last_confirm, "cancel")
+        self.assertEqual(self.repo.report("day", self.clock.now().date()).timer_seconds, 5)
+        self.click(dialog.delete)
+        self.respond(self.window.last_confirm, "confirm")
+        self.assertEqual(self.repo.report("day", self.clock.now().date()).timer_seconds, 0)
+        self.assertIsNotNone(self.repo.get_timer(timer.id))
+
+    def test_timeline_reuses_work_node_across_phase_and_clock_changes(self):
+        target = self.repo.create_target(EXAMPLE_1)
+        view = self.window.view("today")
+        view.start_target(target.id)
+        pump(0.3)
+        timeline = view.focus_view.timeline
+        node = timeline.nodes[0]
+        self.advance(120)
+        self.assertGreater(timeline._active.get_fraction(), 0)
+        self.choose(timeline.mode_group, "clock")
+        self.assertIs(timeline.nodes[0], node)
+        self.scheduler.complete_subtask()
+        self.assertIs(timeline.nodes[0], node)
+        self.assertEqual(node.state, "done")
+        self.assertEqual(timeline.nodes[1].state, "active")
+        pump(0.4)
+        self.assertEqual(node.animation.tick_id, 0)
+        self.assertEqual(timeline.change_mode.tick_id, 0)
+
+    def test_navigation_animation_allocates_only_the_path_between_buttons(self):
+        self.window.navigate("report")
+        pump(0.05)
+        width, height = self.window.selection.get_size_request()
+        self.assertLessEqual(width, 50)
+        self.assertGreater(height, width)
+        pump(0.3)
+        self.assertFalse(self.window.selection.get_visible())
+        self.assertEqual(self.window.selection.transition.tick_id, 0)
+
+    def test_motion_and_welcome_preferences(self):
+        settings = self.open_settings()
+        settings.motion_row.set_selected(1)
+        self.assertEqual(self.window.motion, "reduced")
+        settings.motion_row.set_selected(2)
+        self.assertFalse(settings.preview_row.get_sensitive())
+        self.assertEqual(self.repo.get_pref("motion", ""), "off")
+        self.assertEqual(self.window.stack.get_transition_type(), Gtk.StackTransitionType.NONE)
+        settings.splash_row.set_active(False)
+        self.assertEqual(self.repo.get_pref("splash", ""), "0")
+        self.assertFalse(self.window.welcome_animation(preview=True))
+
+
+class SplashTests(GtkAppTestCase):
+    show_splash = True
+
+    def test_message_survives_navigation_preview_and_rotates_on_relaunch(self):
+        w = self.window
+        banner = w.view("today").focus_today
+        self.assertEqual(banner.get_text(), pio.MESSAGES[0])
+        w.splash.skip()
+        w.navigate("timer")
+        w.navigate("today")
+        w.welcome_animation(preview=True)
+        w.splash.skip()
+        self.assertEqual(banner.get_text(), pio.MESSAGES[0])
+        self.repo.set_pref("splash", "0")
+        self.close_app()
+        self.launch()
+        self.assertIsNone(self.window.splash.mode)
+        self.assertEqual(self.window.view("today").focus_today.get_text(), pio.MESSAGES[1])
+        self.assertEqual(len(set(pio.MESSAGES)), 15)
+
+    def test_lightweight_keeps_music_and_alarms_independent_of_effects(self):
+        self.window.splash.skip()
+        self.repo.set_pref("lightweight_mode", "1")
+        self.app.apply_preferences()
+        song = make_wav(self.tmp / "sample.wav")
+        target = self.repo.create_target(replace(EXAMPLE_1, music_path=str(song)))
+        self.window.view("today").start_target(target.id)
+        self.assertTrue(pump_until(lambda: self.app.audio._music.state == "playing"))
+        self.assertFalse(self.app.audio._effect.has_pipeline)
+        alarm = self.repo.create_alarm(alarm_draft(minute=1))
+        self.scheduler.refresh_alarms()
+        self.advance(61)
+        self.assertTrue(pump_until(lambda: self.app.audio.alert_state() == "playing"))
+        self.scheduler.stop_alarm(alarm.id)
+        self.assertTrue(pump_until(lambda: self.app.audio._music.state == "playing"))
+        self.scheduler.complete_subtask()
+        self.assertFalse(self.app.audio._music.has_pipeline)
+        self.assertTrue(self.window.view("today").focus_view.rest_pio.get_visible())
+
+    def test_lightweight_preserves_choices_and_alerts_across_restart(self):
+        self.window.splash.skip()
+        settings = self.open_settings()
+        settings.motion_row.set_selected(1)
+        self.app.audio.interact("tap")
+        self.assertTrue(self.app.audio._effect.has_pipeline)
+        settings.lightweight_row.set_active(True)
+        self.assertFalse(self.app.audio._effect.has_pipeline)
+        self.assertFalse(settings.motion_row.is_sensitive())
+        self.assertFalse(settings.interaction_row.is_sensitive())
+        self.close_app()
+        self.launch()
+        w = self.window
+        self.assertIsNone(w.splash.mode)
+        self.assertEqual(w.motion, "off")
+        self.assertFalse(w.welcome_animation(preview=True))
+        self.app.audio.interact("start")
+        self.assertFalse(self.app.audio._effect.has_pipeline)
+        w.navigate("timer")
+        self.assertEqual(w.selection.transition.tick_id, 0)
+        timer = self.repo.create_timer(timer_draft(duration_seconds=5))
+        self.scheduler.start_timer(timer.id)
+        self.advance(6)
+        self.assertTrue(self.app.audio._alert.has_pipeline)
+        self.scheduler.dismiss_timer(timer.id)
+        pump(0.3)
+        settings = self.open_settings()
+        settings.lightweight_row.set_active(False)
+        self.assertEqual(w.motion, "reduced")
+        self.assertTrue(self.app.audio.interaction_sounds)
+        self.assertTrue(settings.motion_row.is_sensitive())
+        self.app.audio.interact("success")
+        settings.interaction_row.set_active(False)
+        self.assertFalse(self.app.audio._effect.has_pipeline)
+
+    def test_cycle_close_reopen_skip_and_interrupt(self):
+        w = self.window
+        s = w.splash
+        self.assertEqual(s.mode, "intro")
+        self.assertEqual(s.variant, 0)
+        s.skip()
+        self.assertEqual(s.animation.tick_id, 0)
+        timer = self.repo.create_timer(timer_draft(duration_seconds=30))
+        self.scheduler.start_timer(timer.id)
+        w.close()
+        self.assertEqual(s.mode, "outro")
+        self.assertTrue(pump_until(lambda: not w.get_visible()))
+        self.app.activate()
+        self.assertEqual((s.mode, s.variant), ("intro", 1))
+        w.close()
+        s.skip()
+        self.app.activate()
+        self.assertEqual((s.mode, s.variant), ("intro", 2))
+        self.assertEqual(self.repo.get_runtime("next_welcome"), "3")
+        self.advance(31)
+        self.assertIsNone(s.mode)
+        self.assertEqual(s.animation.tick_id, 0)
+        self.assertIsNotNone(w.alert_dialog)
+        self.assertTrue(w.root.get_can_target())
+
+    def test_pressing_escape_shows_onboarding_only_after_the_intro(self):
+        self.close_app()
+        self.show_welcome = True
+        self.launch()
+        self.assertIsNone(self.window.welcome_dialog)
+        self.window.splash._key(None, Gdk.KEY_Escape, 0, 0)
+        pump(0.3)
+        self.assertIsNotNone(self.window.welcome_dialog)
+        self.assertIsNone(self.window.splash.mode)
+
+    def test_reduced_motion_returns_control_after_a_short_fade(self):
+        self.window.splash.skip()
+        self.repo.set_pref("motion", "reduced")
+        self.window.apply_motion()
+        self.assertTrue(self.window.welcome_animation(preview=True))
+        self.assertTrue(self.window.splash.reduced)
+        self.assertTrue(pump_until(lambda: self.window.splash.mode is None, 1))
+        self.assertEqual(self.window.splash.animation.tick_id, 0)
+        self.assertFalse(self.app.audio._effect.has_pipeline)
+
+    def test_quick_action_skips_intro_and_no_animation_when_disabled(self):
+        self.app.open_quick_action("new-timer")
+        self.assertIsNone(self.window.splash.mode)
+        self.assertIsNotNone(self.window.editor_for("timer"))
+        self.repo.set_pref("motion", "off")
+        self.window.apply_motion()
+        self.assertFalse(self.window.welcome_animation())
+        self.window.close()
+        self.assertIsNone(self.app.window)
+
+
 class ShellTests(GtkAppTestCase):
     def test_first_launch_shows_today_with_an_honest_empty_state(self):
         today = self.window.view("today")
@@ -73,7 +270,7 @@ class ShellTests(GtkAppTestCase):
         self.assertEqual(self.window.get_title(), "Productime")
         self.assertEqual(self.window.current, "today")
         self.assertEqual(today.states.state, "empty")
-        self.assertEqual(today.states.empty_panel.title_label.get_text(), "No targets planned for today")
+        self.assertEqual(today.states.empty_panel.title_label.get_text(), "No targets yet")
         self.assertTrue(today.states.empty_panel.action_button.get_mapped())
         self.assertTrue(self.window.rail.get_visible())
         self.assertFalse(self.window.bottom_bar.get_visible())
@@ -170,6 +367,9 @@ class ShellTests(GtkAppTestCase):
     def test_volume_and_mute_in_settings_drive_the_audio_service_and_are_saved(self):
         settings = self.open_settings()
 
+        settings.interaction_row.set_active(False)
+        self.assertFalse(self.app.audio.interaction_sounds)
+        self.assertEqual(self.repo.get_pref("interaction_sounds", ""), "0")
         settings.volume_scale.set_value(35)
         pump(0.05)
         self.assertEqual((self.app.audio.volume, self.repo.get_pref("volume", "")), (35, "35"))
@@ -329,6 +529,50 @@ class CompactLayoutTests(GtkAppTestCase):
         self.press_escape(dialog)
         pump(0.2)
         self.assertIsNone(self.window.settings_dialog)
+
+    def test_clock_fields_reject_overflow_and_keep_custom_counts(self):
+        target = self.go("today")
+        self.click(target.create_button)
+        field = target.editor.minutes_spin
+        field.set_text("15")
+        field.insert_text("9", 2)
+        self.assertEqual(field.get_text(), "15")
+        field.set_text("2222")
+        self.assertLessEqual(len(field.get_text()), 2)
+        field.set_text("35")
+        self.assertEqual(field.get_text(), "35")
+        self.window.close_editor("today")
+        for name, fields in (
+            ("alarm", ("hour_spin", "minute_spin")),
+            ("timer", ("hours_spin", "minutes_spin", "seconds_spin")),
+        ):
+            view = self.go(name)
+            self.click(view.create_button)
+            for attr in fields:
+                field = getattr(view.editor, attr)
+                field.set_text("12")
+                field.insert_text("3", 2)
+                self.assertEqual(field.get_text(), "12")
+                field.set_text("999")
+                self.assertLessEqual(len(field.get_text()), 2)
+            self.window.close_editor(name)
+
+    def test_restore_preview_fits_both_themes_and_warns_about_missing_audio(self):
+        path = self.tmp / "backup.json"
+        sound = self.app.library.import_custom(make_wav(self.tmp / "sound.wav"))
+        self.window.save_backup_to(path)
+        (self.data_dir / "sounds" / sound.file_path).unlink()
+        for dark in (False, True):
+            self.app.theme.set_dark(dark)
+            self.window.restore_from_path(path)
+            pump(0.25)
+            dialog = self.window.last_confirm
+            self.assertEqual(dialog.get_default_response(), "cancel")
+            self.assertEqual(dialog.get_close_response(), "cancel")
+            self.assertIn("Missing sound files: 1", dialog.get_body())
+            self.assertEqual(self.window.get_width(), 420)
+            self.assertLessEqual(dialog.get_width(), 420)
+            self.respond(dialog, "cancel")
 
     def test_no_view_overflows_at_420_pixels_even_with_long_content(self):
         long_name = "Quarterly platform migration with a very long descriptive target name" + " x" * 5
@@ -512,7 +756,7 @@ class TargetFlowTests(GtkAppTestCase):
 
     def test_create_target_projects_example_1_as_6h_40m_and_saves_every_subtask(self):
         today, dialog = self.open_create_dialog()
-        self.assertEqual(len(dialog.sound_picker.sound_names()), 6)
+        self.assertEqual(len(dialog.sound_picker.sound_names()), 8)
 
         dialog.name_entry.set_text("Website Profile Company")
         self.choose(dialog.tag_group, "Coding")
@@ -814,6 +1058,46 @@ class TargetFlowTests(GtkAppTestCase):
         self.assertEqual(self.phase, TargetPhase.SNOOZING)
         self.assertEqual(self.scheduler.session.state.remaining_ms, 7 * 60_000)
 
+    def test_local_music_and_long_subtask_survive_save_and_stop_for_break(self):
+        today = self.go("today")
+        self.click(today.create_button)
+        editor = today.editor
+        self.chooser.next_open = make_wav(self.tmp / "my song.wav", seconds=2)
+        self.click(editor.music_choose)
+        editor.music_volume.set_value(25)
+        editor.name_entry.set_text("Focus")
+        editor.subtask_entries[0].set_text("a" * 170)
+        editor.hours_spin.set_value(0)
+        editor.hours_spin.set_value(2)
+        self.assertEqual(editor.subtask_entries[0].get_text(), "a" * 160)
+        self.click(editor.save_button)
+        target = self.repo.list_targets()[0]
+        self.assertEqual(target.music_volume, 25)
+        self.assertNotIn(str(self.tmp), json.dumps(self.repo.export_rows()))
+        today.start_target(target.id)
+        player = self.app.audio._music
+        self.assertTrue(pump_until(lambda: player.state == "playing"))
+        self.scheduler.pause_session()
+        self.assertTrue(pump_until(lambda: player.state == "paused"))
+        self.scheduler.resume_session()
+        self.assertTrue(pump_until(lambda: player.state == "playing"))
+        self.scheduler.complete_subtask()
+        self.assertFalse(player.has_pipeline)
+
+    def test_final_break_stays_at_zero_until_confirmed(self):
+        target = self.repo.create_target(short_target())
+        self.go("today").start_target(target.id)
+        self.scheduler.complete_subtask()
+        self.scheduler.start_next_batch()
+        self.scheduler.complete_subtask()
+        self.advance(90)
+        self.assertEqual(self.scheduler.session.state.remaining_ms, 0)
+        self.press_escape(self.window.alert_dialog)
+        self.assertTrue(self.window.alert_bar.get_visible())
+        self.click(self.window.alert_bar_button)
+        self.click(self.window.alert_dialog.finish_button)
+        self.assertIsNone(self.scheduler.session)
+
     def test_final_batch_enters_final_rest_and_offers_finish_target(self):
         today, target = self.start_short_target()
         focus = today.focus_view
@@ -845,7 +1129,7 @@ class TargetFlowTests(GtkAppTestCase):
         self.assertEqual(self.window.last_toast, "Target complete: Quick target")
         self.assertIn("Target complete", self.notifier.titles())
         report = self.go("report")
-        self.assertEqual((report.task_value.get_text(), report.duration_value.get_text()), ("2", "1m"))
+        self.assertEqual((report.task_value.get_text(), report.duration_value.get_text()), ("2 / 2", "1m"))
         self.assertEqual({row[1] for row in report.log_table()}, {"First step", "Second step"})
         self.assertEqual({row[4] for row in report.log_table()}, {"Completed"})
 
@@ -1198,7 +1482,7 @@ class AlarmFlowTests(GtkAppTestCase):
     def test_new_alarm_dialog_saves_time_repeat_sound_snooze_and_mission(self):
         alarms, dialog = self.open_dialog()
         self.assertEqual(dialog.title_label.get_text(), "New Alarm")
-        self.assertEqual(len(dialog.sound_picker.sound_names()), 6)
+        self.assertEqual(len(dialog.sound_picker.sound_names()), 8)
         self.assertEqual(sorted(dialog.day_buttons), [1, 2, 3, 4, 5, 6, 7])
         self.assertEqual(dialog.repeat_summary.get_text(), "Once")
 
@@ -1357,8 +1641,13 @@ class AlarmFlowTests(GtkAppTestCase):
         self.assertEqual(dialog.click_counter.get_text(), "0 / 10")
         self.assertFalse(dialog.stop_button.get_visible())
 
+        queries = []
+        self.repo.conn.set_trace_callback(queries.append)
         for _ in range(9):
             self.click(button)
+        self.repo.conn.set_trace_callback(None)
+        self.assertEqual(queries, [])
+        self.assertAlmostEqual(dialog.click_progress.get_fraction(), 0.9)
         self.assertEqual(dialog.click_counter.get_text(), "9 / 10")
         self.assertEqual(self.app.audio.alert_state(), "playing")
         self.click(button)
@@ -1738,6 +2027,24 @@ class ClockStylePickerTests(GtkAppTestCase):
 
 
 class StopwatchTests(GtkAppTestCase):
+    def test_lightweight_alters_repaint_rate_without_losing_lap_precision(self):
+        view = self.go("stopwatch")
+        self.scheduler.stopwatch_start()
+        self.repo.set_pref("lightweight_mode", "1")
+        self.app.apply_preferences()
+        self.assertTrue(view._slow_id)
+        self.assertFalse(view._frame_id)
+        self.advance(10.73)
+        self.scheduler.stopwatch_lap()
+        self.assertEqual(view.lap_table()[0][1], "00:00:10.73")
+        self.go("alarm")
+        self.assertFalse(view._slow_id)
+        self.go("stopwatch")
+        self.repo.set_pref("lightweight_mode", "0")
+        self.app.apply_preferences()
+        self.assertTrue(view._frame_id)
+        self.assertFalse(view._slow_id)
+
     def labels(self, view):
         return text_of(view.left_button), text_of(view.right_button)
 
@@ -1805,7 +2112,7 @@ class TimerFlowTests(GtkAppTestCase):
 
     def test_timer_with_imported_music_loops_until_the_alarm_is_stopped(self):
         timers, dialog = self.open_dialog()
-        self.assertEqual(len(dialog.sound_picker.sound_names()), 6)
+        self.assertEqual(len(dialog.sound_picker.sound_names()), 8)
         self.chooser.next_open = make_wav(self.tmp / "My Loop.wav", seconds=0.3)
 
         self.click(dialog.sound_picker.import_button)
@@ -1822,7 +2129,7 @@ class TimerFlowTests(GtkAppTestCase):
         self.assertTrue(timer.sound_id.startswith("custom-"))
         self.click(timers.cards[timer.id]["buttons"]["start"])
         self.advance(1)
-        self.assertEqual(timers.cards[timer.id]["ring"].text, "00:01")
+        self.assertEqual(timers.focus_ring.text, "00:01")
         self.advance(1)
 
         expired = self.window.alert_dialog
@@ -1859,6 +2166,22 @@ class TimerFlowTests(GtkAppTestCase):
         self.assertEqual(self.app.audio.alert_state(), "null")
         self.assertFalse(self.window.alert_bar.get_visible())
 
+    def test_two_timers_keep_running_when_leaving_large_display(self):
+        first = self.repo.create_timer(timer_draft())
+        second = self.repo.create_timer(timer_draft(name="Second", duration_seconds=120))
+        timers = self.go("timer")
+        for timer in (first, second):
+            self.click(timers.cards[timer.id]["buttons"]["start"])
+            self.assertGreater(timers.focus_ring.get_width(), 250)
+            self.click(timers.back_button)
+        self.advance(20)
+        self.click(self.window.live_pill)
+        self.assertEqual(timers.focus_id, first.id)
+        self.assertEqual(timers.focus_ring.text, "01:10")
+        self.click(timers.back_button)
+        self.click(timers.cards[second.id]["buttons"]["open"])
+        self.assertEqual(timers.focus_ring.text, "01:40")
+
     def test_start_pause_resume_and_reset(self):
         timer = self.repo.create_timer(timer_draft(duration_seconds=90))
         timers = self.go("timer")
@@ -1866,15 +2189,15 @@ class TimerFlowTests(GtkAppTestCase):
 
         self.click(timers.cards[timer.id]["buttons"]["start"])
         self.advance(30)
-        self.assertEqual(timers.cards[timer.id]["ring"].text, "01:00")
+        self.assertEqual(timers.focus_ring.text, "01:00")
         self.assertTrue(self.window.live_pill.get_mapped())
-        self.click(timers.cards[timer.id]["buttons"]["pause"])
+        self.click(timers.focus_toggle)
         self.advance(500)
-        self.assertEqual(timers.cards[timer.id]["ring"].text, "01:00")
-        self.click(timers.cards[timer.id]["buttons"]["resume"])
+        self.assertEqual(timers.focus_ring.text, "01:00")
+        self.click(timers.focus_toggle)
         self.advance(10)
-        self.assertEqual(timers.cards[timer.id]["ring"].text, "00:50")
-        self.click(timers.cards[timer.id]["buttons"]["reset"])
+        self.assertEqual(timers.focus_ring.text, "00:50")
+        self.click(timers.focus_reset)
 
         self.assertIsNone(self.scheduler.timer_run(timer.id))
         self.assertEqual(timers.cards[timer.id]["ring"].text, "01:30")
@@ -1894,7 +2217,7 @@ class TimerFlowTests(GtkAppTestCase):
             dialog.sound_picker.error_label.get_text(),
             "That file's content does not match its audio extension.",
         )
-        self.assertEqual(len(dialog.sound_picker.sound_names()), 6)
+        self.assertEqual(len(dialog.sound_picker.sound_names()), 8)
 
     def test_preview_button_plays_and_stops_the_selected_sound(self):
         _timers, dialog = self.open_dialog()
@@ -1986,23 +2309,42 @@ class ReportAndBackupTests(GtkAppTestCase):
         self.click(self.window.alert_dialog.complete_button)
         return target
 
+    def test_month_separates_timer_and_focus(self):
+        self.complete_one_subtask()
+        timer = self.repo.create_timer(timer_draft())
+        self.scheduler.start_timer(timer.id)
+        self.advance(90)
+        self.scheduler.dismiss_timer(timer.id)
+        report = self.go("report")
+        self.choose(report.period_group, "month")
+        pump(0.25)
+        self.assertEqual(report.period_label.get_text(), "November 2026")
+        self.assertEqual(report.duration_value.get_text(), "1m")
+        self.assertEqual(report.report.timer_seconds, 90)
+
     def test_report_shows_database_totals_chart_and_log(self):
         self.complete_one_subtask()
         report = self.go("report")
 
-        self.assertEqual((report.task_value.get_text(), report.duration_value.get_text()), ("1", "1m"))
+        self.assertEqual((report.task_value.get_text(), report.duration_value.get_text()), ("1 / 2", "1m"))
         self.assertEqual(report.detail.get_visible_child_name(), "data")
         self.assertEqual(report.log_table(), [("08:01", "First step", "Quick target", "1m", "Completed")])
         self.assertEqual(report.period_label.get_text(), "Mon, 16 Nov 2026")
         self.assertFalse(report.next_button.is_sensitive())
 
-        chart = report.chart
+        self.assertIn("Planned 2m", report.chart.describe(0))
+        detail = report.breakdown.get_last_child()
+        detail.set_expanded(True)
+        self.assertIsNotNone(detail.get_child())
+        report.hours.set_expanded(True)
+        pump(0.2)
+        chart = report.hour_chart
         self.assertTrue(chart.get_focusable())
         self.assertTrue(chart._on_key(None, Gdk.KEY_Right, 0, 0))
-        self.assertEqual(report.chart_focus_label.get_text(), "00:00: 0m")
+        self.assertEqual(report.hour_info.get_text(), "00:00: 0m")
         for _ in range(8):
             chart._on_key(None, Gdk.KEY_Right, 0, 0)
-        self.assertEqual((chart.focus_index, report.chart_focus_label.get_text()), (8, "08:00: 1m"))
+        self.assertEqual((chart.focus_index, report.hour_info.get_text()), (8, "08:00: 1m"))
         chart._on_key(None, Gdk.KEY_Left, 0, 0)
         self.assertEqual(chart.focus_index, 7)
         chart.set_focus_index(chart.index_at(chart.get_width() - 1))
@@ -2011,7 +2353,7 @@ class ReportAndBackupTests(GtkAppTestCase):
         self.choose(report.period_group, "week")
         pump(0.3)
         self.assertEqual(report.period_label.get_text(), "16 Nov to 22 Nov 2026")
-        self.assertEqual(report.chart.describe(0), "Mon: 1m")
+        self.assertIn("Mon · Planned 1m · Actual 1m", report.chart.describe(0))
         self.assertEqual(report.log_table()[0][0], "Mon 08:01")
         self.click(report.previous_button)
         pump(0.3)
@@ -2021,7 +2363,7 @@ class ReportAndBackupTests(GtkAppTestCase):
         self.assertEqual(report.task_value.get_text(), "0")
         self.click(report.next_button)
         pump(0.3)
-        self.assertEqual(report.task_value.get_text(), "1")
+        self.assertEqual(report.task_value.get_text(), "1 / 2")
 
     def test_report_exports_csv_and_json_and_neutralises_formula_cells(self):
         hostile = "=cmd|' /C calc'!A0"
@@ -2070,10 +2412,19 @@ class ReportAndBackupTests(GtkAppTestCase):
         self.chooser.next_open = backup_path
         self.activate_row(settings.restore_row)
         confirm = self.window.last_confirm
+        self.assertIn("my-backup.json", confirm.get_body())
+        self.assertIn("2026-11-16", confirm.get_body())
+        self.assertIn("Targets: 1", confirm.get_body())
+        self.assertIn("Target runs: 1", confirm.get_body())
+        self.assertEqual(self.repo.list_targets(), [])
+        backup_path.write_text("{}")
         self.assertIn("replaces every target, alarm, timer, and report entry", confirm.get_body())
         self.respond(confirm, "confirm")
         pump(0.3)
 
+        recovery = self.data_dir / "recovery" / "before-restore.json"
+        self.assertEqual(stat.S_IMODE(recovery.stat().st_mode), 0o600)
+        self.assertEqual(json.loads(recovery.read_text())["targets"], [])
         self.assertEqual(self.window.last_toast, "Backup restored.")
         self.assertEqual(
             (len(self.repo.list_targets()), len(self.repo.list_alarms()), len(self.repo.list_timers())),
@@ -2081,17 +2432,48 @@ class ReportAndBackupTests(GtkAppTestCase):
         )
         self.assertIn(target.id, self.window.view("today").rows)
         report = self.go("report")
-        self.assertEqual(report.task_value.get_text(), "1")
+        self.assertEqual(report.task_value.get_text(), "1 / 2")
 
     def test_cancelling_restore_changes_nothing(self):
+        path = self.tmp / "empty.json"
+        self.window.save_backup_to(path)
         self.repo.create_timer(timer_draft())
-        self.chooser.next_open = self.tmp / "unused.json"
-
+        self.chooser.next_open = path
         self.activate_row(self.open_settings().restore_row)
+        self.assertIn("empty", self.window.last_confirm.get_body())
         self.respond(self.window.last_confirm, "cancel")
 
-        self.assertEqual(self.chooser.requests, [])
+        self.assertEqual(self.chooser.requests[-1][0], "open")
+        self.assertFalse((self.data_dir / "recovery").exists())
         self.assertEqual(len(self.repo.list_timers()), 1)
+
+    def test_failed_recovery_copy_keeps_current_data_and_timer(self):
+        path = self.tmp / "empty.json"
+        self.window.save_backup_to(path)
+        timer = self.repo.create_timer(timer_draft())
+        self.scheduler.start_timer(timer.id)
+        (self.data_dir / "recovery").touch()
+        self.window.restore_from_path(path)
+        self.respond(self.window.last_confirm, "confirm")
+        self.assertIn("Your current data was not changed.", self.window.last_error.get_body())
+        self.assertEqual(self.repo.list_timers(), [timer])
+        self.assertEqual(self.scheduler.timer_run(timer.id).status, "running")
+        self.window.last_error.force_close()
+
+    def test_recovery_includes_current_focus_and_drops_old_deadlines(self):
+        path = self.tmp / "empty.json"
+        self.window.save_backup_to(path)
+        self.scheduler.start_target(self.repo.create_target(EXAMPLE_1).id)
+        self.advance(17)
+        self.window.restore_from_path(path)
+        self.respond(self.window.last_confirm, "confirm")
+        self.assertIsNone(self.scheduler.session)
+        recovery = self.data_dir / "recovery" / "before-restore.json"
+        self.window.restore_from_path(recovery)
+        self.respond(self.window.last_confirm, "confirm")
+        self.assertEqual(self.scheduler.session.state.worked_ms, 17_000)
+        self.assertEqual(self.scheduler.session.state.phase, TargetPhase.PAUSED_WORK)
+        self.assertEqual(self.repo.export_rows()["focus_logs"][0]["duration_seconds"], 17)
 
     def test_corrupt_backup_is_refused_and_current_data_is_kept(self):
         self.repo.create_timer(timer_draft())

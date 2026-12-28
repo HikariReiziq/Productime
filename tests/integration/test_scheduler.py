@@ -1,4 +1,6 @@
+import json
 import random
+import sqlite3
 import unittest
 from datetime import date
 
@@ -212,7 +214,7 @@ class TargetSessionTests(SchedulerTestCase):
         self.assertEqual(self.report().task_completed, 2)
         self.assertEqual(self.scheduler.last_completed_target.id, target.id)
 
-    def test_final_rest_running_out_completes_the_target(self):
+    def test_final_rest_waits_even_after_restart(self):
         target = self.start(short_target())
         self.scheduler.complete_subtask()
         self.run_for(1 * MIN, step=5)
@@ -221,7 +223,55 @@ class TargetSessionTests(SchedulerTestCase):
 
         self.run_for(1 * MIN, step=5)
 
+        self.assertEqual(self.phase, TargetPhase.AWAITING_FINAL_CONFIRMATION)
+        self.assertEqual(self.scheduler.current_alert().kind, "final")
+        timer = self.repo.create_timer(timer_draft(duration_seconds=1))
+        self.scheduler.start_timer(timer.id)
+        self.run_for(2)
+        self.assertIsNotNone(self.audio.alert_sound_id)
+        self.scheduler.dismiss_timer(timer.id)
+        self.assertIsNone(self.audio.alert_sound_id)
+        self.assertEqual(sum(event.startswith("chime:") for event in self.audio.history), 1)
+        self.scheduler = self.make_scheduler()
+        self.assertEqual(self.phase, TargetPhase.AWAITING_FINAL_CONFIRMATION)
+        self.scheduler.finish_target()
         self.assertEqual(self.repo.get_target(target.id).status, "completed")
+
+    def test_history_survives_repeats_and_delete_and_counts_actual_extra_time(self):
+        target = self.start(short_target())
+        self.run_for(60)
+        self.scheduler.snooze_session(10)
+        self.run_for(15)
+        self.scheduler.complete_subtask()
+        self.scheduler.start_next_batch()
+        self.run_for(25)
+        self.scheduler.complete_subtask()
+        self.scheduler.finish_target()
+        self.scheduler.start_target(target.id)
+        self.run_for(10)
+        self.scheduler.quit_session()
+        self.repo.delete_target(target.id)
+        report = self.repo.report("month", self.clock.now().date())
+        self.assertEqual((report.targets_done, len(report.runs)), (1, 2))
+        self.assertEqual((report.subtasks_done, report.subtasks_total), (2, 4))
+        self.assertEqual((report.focus_seconds, report.extra_seconds), (110, 15))
+        self.assertEqual((report.extensions, report.extended_batches, report.on_time_percent), (1, 1, 50))
+        self.assertEqual(len(report.bucket_labels), 30)
+
+    def test_work_is_split_at_midnight_without_counting_pause(self):
+        self.clock.advance(16 * 3600 - 15)
+        self.start()
+        self.run_for(30)
+        self.scheduler.pause_session()
+        self.run_for(100)
+        self.scheduler.resume_session()
+        self.run_for(10)
+        self.scheduler.complete_subtask()
+        yesterday = self.report()
+        today = self.repo.report("day", self.clock.now().date())
+        self.assertEqual((yesterday.focus_seconds, today.focus_seconds), (15, 25))
+        self.assertEqual((yesterday.subtasks_done, today.subtasks_done), (0, 1))
+        self.assertEqual((yesterday.bucket_seconds[23], today.bucket_seconds[0]), (15, 25))
 
     def test_suspend_during_work_lands_on_the_gate_after_wake(self):
         self.start()
@@ -346,6 +396,101 @@ class TargetSessionTests(SchedulerTestCase):
             (TargetPhase.PAUSED_WORK, 2, 50 * MIN * 1000),
         )
         self.assertIsNone(restarted.current_alert())
+
+    def test_crash_then_clean_restarts_account_for_each_saved_second_once(self):
+        self.start()
+        self.run_for(35)
+        self.scheduler = self.make_scheduler()
+        self.scheduler.resume_session()
+        self.run_for(15)
+        self.scheduler.shutdown()
+        self.assertEqual(self.report().total_seconds, 45)
+        self.scheduler = self.make_scheduler()
+        self.scheduler.resume_session()
+        self.run_for(15)
+        self.scheduler.complete_subtask()
+        self.assertEqual(self.report().total_seconds, 60)
+        self.assertEqual(self.report().task_completed, 1)
+
+    def test_crash_at_gate_and_during_snooze_preserves_unreported_time(self):
+        self.start()
+        self.run_for(3000, step=3000)
+        self.scheduler = self.make_scheduler()
+        self.scheduler.resume_session()
+        self.scheduler.snooze_session(5)
+        self.run_for(12)
+        self.scheduler.pause_session()
+        self.scheduler = self.make_scheduler()
+        self.scheduler.complete_subtask()
+        self.assertEqual(self.report().total_seconds, 3012)
+
+    def test_shutdown_does_not_arm_another_wakeup_after_cancellation(self):
+        wakeups = []
+        self.scheduler = Scheduler(
+            self.repo, self.clock, self.audio, self.notifier, arm_wakeup=wakeups.append
+        )
+        self.start()
+        wakeups.clear()
+        self.scheduler.shutdown()
+        self.assertEqual(wakeups, [])
+
+    def test_old_snapshot_after_clean_exit_does_not_duplicate_report_time(self):
+        self.start()
+        self.run_for(10)
+        self.scheduler.shutdown()
+        old = json.loads(self.repo.get_runtime("target_session"))
+        for key in ("segment_started", "logged_ms", "batch_id"):
+            del old[key]
+        self.repo.set_runtime("target_session", json.dumps(old))
+        self.scheduler = self.make_scheduler()
+        self.scheduler.resume_session()
+        self.run_for(5)
+        self.scheduler.complete_subtask()
+        self.assertEqual(self.report().total_seconds, 15)
+
+    def test_crash_restores_matching_target_even_when_another_is_newer(self):
+        first = self.repo.create_target(EXAMPLE_1)
+        self.start(short_target())
+        self.scheduler.quit_session()
+        self.scheduler.start_target(first.id)
+        self.run_for(30)
+        self.repo = self.data.reopen()
+        self.scheduler = self.make_scheduler()
+        self.assertEqual(self.scheduler.session.target.id, first.id)
+        self.scheduler.complete_subtask()
+        self.assertEqual(self.report().total_seconds, 30)
+
+    def test_checkpoints_commit_once_every_30_seconds_and_on_pause(self):
+        self.start()
+        trace = []
+        self.repo.conn.set_trace_callback(trace.append)
+        self.run_for(65)
+        self.assertEqual(trace.count("COMMIT"), 2)
+        self.scheduler.pause_session()
+        self.assertEqual(trace.count("COMMIT"), 3)
+        self.run_for(60)
+        self.assertEqual(trace.count("COMMIT"), 3)
+        self.repo.conn.set_trace_callback(None)
+
+    def test_checkpoint_deadline_survives_hiding_the_window(self):
+        self.start()
+        self.run_for(29)
+        self.assertEqual(self.scheduler.next_wakeup_ms(), 1000)
+
+    def test_failed_snapshot_rolls_back_checkoff_and_report(self):
+        target = self.start()
+        self.run_for(12)
+        self.repo.conn.execute(
+            "CREATE TRIGGER fail BEFORE INSERT ON runtime_state "
+            "BEGIN SELECT RAISE(ABORT, 'snapshot failed'); END"
+        )
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.scheduler.complete_subtask()
+        self.assertEqual(self.report().total_seconds, 0)
+        self.assertEqual(self.repo.get_target(target.id).batches[0].status, "active")
+        self.repo.conn.execute("DROP TRIGGER fail")
+        self.scheduler.complete_subtask()
+        self.assertEqual(self.report().total_seconds, 12)
 
     def test_a_crash_keeps_the_time_left_from_the_last_regular_save(self):
         self.start()
@@ -499,6 +644,53 @@ class AlarmTests(SchedulerTestCase):
     def ringing_ids(self):
         return [r.alarm.id for r in self.scheduler.ringing]
 
+    def test_new_and_reenabled_alarms_do_not_catch_up_from_idle(self):
+        disabled = self.add(enabled=False)
+        self.clock.advance(600)
+        self.repo.set_alarm_enabled(disabled.id, True)
+        self.scheduler.refresh_alarms()
+        self.clock.advance(600)
+        self.add(minute=15)
+        self.scheduler.poll()
+        self.assertFalse(self.scheduler.ringing)
+        self.assertEqual(self.scheduler.next_alarm()[1].day, 17)
+
+    def test_reload_keeps_due_alarm_but_skips_past_time_on_edited_alarm(self):
+        active = self.add()
+        edited = self.add(minute=50)
+        self.clock.advance(600)
+        self.repo.update_alarm(edited.id, alarm_draft(minute=3))
+        self.scheduler.refresh_alarms()
+        self.scheduler.poll()
+        self.assertEqual(self.ringing_ids(), [active.id])
+
+    def test_forward_jump_only_moves_wall_alarms(self):
+        alarm = self.add(repeat_days=(1,))
+        timer = self.repo.create_timer(timer_draft())
+        self.scheduler.start_timer(timer.id)
+        self.scheduler.start_target(self.repo.create_target(EXAMPLE_1).id)
+        self.scheduler.stopwatch_start()
+        self.clock.advance(1)
+        self.clock.shift_wall(3600)
+        self.scheduler.poll()
+        self.assertEqual(self.ringing_ids(), [alarm.id])
+        self.scheduler.snooze_alarm(alarm.id)
+        self.clock.shift_wall(3600)
+        self.scheduler.poll()
+        self.assertFalse(self.scheduler.ringing)
+        self.assertEqual(self.scheduler.timer_run(timer.id).remaining_ms, 89_000)
+        self.assertEqual(self.scheduler.session.state.worked_ms, 1000)
+        self.assertEqual(self.scheduler.stopwatch_elapsed_ms(), 1000)
+
+    def test_restore_after_idle_schedules_only_future_occurrences(self):
+        alarm = self.repo.create_alarm(alarm_draft())
+        self.clock.advance(600)
+        self.scheduler.reset_runtime()
+        self.scheduler.poll()
+        self.assertFalse(self.ringing_ids())
+        self.assertTrue(self.repo.get_alarm(alarm.id).enabled)
+        self.assertEqual(self.scheduler.next_alarm()[1].day, 17)
+
     def test_alarm_rings_when_its_minute_arrives_and_loops_its_sound(self):
         alarm = self.add()
 
@@ -641,13 +833,17 @@ class AlarmTests(SchedulerTestCase):
 
         with self.assertRaises(SchedulerError):
             self.scheduler.stop_alarm(alarm.id)
+        updates = []
+        self.scheduler.subscribe(lambda: updates.append(True))
         for done in range(1, 20):
             result = self.scheduler.register_click(alarm.id)
             self.assertFalse(result.finished)
             self.assertEqual(self.scheduler.ringing[0].clicks_done, done)
         self.assertEqual(self.audio.alert_sound_id, "bundled-digital")
 
+        self.assertFalse(updates)
         self.assertTrue(self.scheduler.register_click(alarm.id).finished)
+        self.assertEqual(updates, [True])
         self.assertEqual(self.scheduler.ringing, [])
         self.assertIsNone(self.audio.alert_sound_id)
 

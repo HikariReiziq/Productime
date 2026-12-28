@@ -4,10 +4,10 @@ import json
 import sqlite3
 import uuid
 from collections.abc import Callable
-from datetime import date, datetime, timedelta
+from contextlib import contextmanager
+from datetime import date, datetime
 
 from ..domain import target_engine, validation
-from ..domain.alarm_schedule import WEEKDAY_SHORT
 from ..domain.models import (
     DEFAULT_SOUND_ID,
     Alarm,
@@ -23,6 +23,7 @@ from ..domain.models import (
     TimerPreset,
 )
 from ..domain.validation import ValidationError
+from . import history
 
 TIMESTAMP_FORMAT = "%Y-%m-%d %H:%M:%S"
 LOG_TIMESTAMP_FORMAT = "%Y-%m-%dT%H:%M:%S"
@@ -39,6 +40,21 @@ def _now_text() -> str:
 class Repository:
     def __init__(self, conn: sqlite3.Connection):
         self.conn = conn
+        self.report_revision = 0
+        self._in_transaction = False
+
+    @contextmanager
+    def transaction(self):
+        """Only the outer operation may commit. SQLite begins on the first write."""
+        if self._in_transaction:
+            yield
+            return
+        self._in_transaction = True
+        try:
+            with self.conn:
+                yield
+        finally:
+            self._in_transaction = False
 
     def list_sounds(self) -> list[Sound]:
         rows = self.conn.execute("SELECT * FROM sounds ORDER BY source_type = 'custom', rowid").fetchall()
@@ -49,7 +65,7 @@ class Repository:
         return self._sound(row) if row else None
 
     def add_sound(self, sound: Sound) -> None:
-        with self.conn:
+        with self.transaction():
             self.conn.execute(
                 "INSERT INTO sounds (id, display_name, source_type, file_path, duration_seconds)"
                 " VALUES (?, ?, ?, ?, ?)",
@@ -58,7 +74,7 @@ class Repository:
 
     def delete_sound(self, sound_id: str) -> None:
         """Remove a custom sound, first moving everything that used it to the default sound."""
-        with self.conn:
+        with self.transaction():
             row = self.conn.execute(
                 "SELECT 1 FROM sounds WHERE id = ? AND source_type = 'custom'", (sound_id,)
             ).fetchone()
@@ -87,19 +103,40 @@ class Repository:
         )
 
     def list_targets(self) -> list[Target]:
-        rows = self.conn.execute("SELECT * FROM targets ORDER BY created_at DESC, rowid DESC").fetchall()
-        return [self._target(row) for row in rows]
+        rows = self.conn.execute(
+            "SELECT t.*, m.path, m.volume FROM targets t "
+            "LEFT JOIN target_music m ON m.target_id=t.id ORDER BY t.created_at DESC, t.rowid DESC"
+        ).fetchall()
+        if not rows:
+            return []
+        batches = self._group_batches()
+        return [self._target(row, batches.pop(row["id"], [])) for row in rows]
+
+    def _group_batches(self) -> dict[str, list[sqlite3.Row]]:
+        grouped = {}
+        for batch in self.conn.execute("SELECT * FROM target_batches ORDER BY target_id, batch_index"):
+            grouped.setdefault(batch["target_id"], []).append(batch)
+        return grouped
 
     def get_target(self, target_id: str) -> Target | None:
-        row = self.conn.execute("SELECT * FROM targets WHERE id = ?", (target_id,)).fetchone()
-        return self._target(row) if row else None
+        row = self.conn.execute(
+            "SELECT t.*, m.path, m.volume FROM targets t "
+            "LEFT JOIN target_music m ON m.target_id=t.id WHERE t.id = ?",
+            (target_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        batches = self.conn.execute(
+            "SELECT * FROM target_batches WHERE target_id = ? ORDER BY batch_index", (target_id,)
+        ).fetchall()
+        return self._target(row, batches)
 
     def create_target(self, draft: TargetDraft) -> Target:
         draft = validation.validate_target_draft(draft)
         self._require_sound(draft.sound_id)
         target_id = new_id()
         config = draft.config
-        with self.conn:
+        with self.transaction():
             self.conn.execute(
                 "INSERT INTO targets (id, name, tag_label, tag_color, target_total_minutes,"
                 " work_minutes, short_break_minutes, long_rest_enabled, long_rest_every,"
@@ -123,13 +160,14 @@ class Repository:
                 ),
             )
             self._insert_batches(target_id, draft)
+            self._save_music(target_id, draft)
         return self.get_target(target_id)
 
     def update_target(self, target_id: str, draft: TargetDraft) -> Target:
         draft = validation.validate_target_draft(draft)
         self._require_sound(draft.sound_id)
         config = draft.config
-        with self.conn:
+        with self.transaction():
             self.conn.execute(
                 "UPDATE targets SET name = ?, tag_label = ?, tag_color = ?, target_total_minutes = ?,"
                 " work_minutes = ?, short_break_minutes = ?, long_rest_enabled = ?,"
@@ -153,7 +191,15 @@ class Repository:
             )
             self.conn.execute("DELETE FROM target_batches WHERE target_id = ?", (target_id,))
             self._insert_batches(target_id, draft)
+            self._save_music(target_id, draft)
         return self.get_target(target_id)
+
+    def _save_music(self, target_id, draft):
+        self.conn.execute("DELETE FROM target_music WHERE target_id = ?", (target_id,))
+        if draft.music_path:
+            self.conn.execute(
+                "INSERT INTO target_music VALUES (?, ?, ?)", (target_id, draft.music_path, draft.music_volume)
+            )
 
     def _insert_batches(self, target_id: str, draft: TargetDraft) -> None:
         slots = target_engine.build_timeline(draft.config, draft.subtask_titles)
@@ -175,18 +221,18 @@ class Repository:
         )
 
     def delete_target(self, target_id: str) -> None:
-        with self.conn:
+        with self.transaction():
             self.conn.execute("DELETE FROM targets WHERE id = ?", (target_id,))
 
     def set_target_status(self, target_id: str, status: str) -> None:
-        with self.conn:
+        with self.transaction():
             self.conn.execute(
                 "UPDATE targets SET status = ?, updated_at = ? WHERE id = ?",
                 (status, _now_text(), target_id),
             )
 
     def save_batch_progress(self, batch: TargetBatch) -> None:
-        with self.conn:
+        with self.transaction():
             self.conn.execute(
                 "UPDATE target_batches SET status = ?, actual_work_seconds = ?,"
                 " snooze_seconds_used = ?, snooze_count = ?, completed_at = ? WHERE id = ?",
@@ -201,7 +247,7 @@ class Repository:
             )
 
     def reset_target_progress(self, target_id: str) -> None:
-        with self.conn:
+        with self.transaction():
             self.conn.execute(
                 "UPDATE target_batches SET status = 'pending', actual_work_seconds = 0,"
                 " snooze_seconds_used = 0, snooze_count = 0, completed_at = NULL WHERE target_id = ?",
@@ -212,10 +258,8 @@ class Repository:
                 (_now_text(), target_id),
             )
 
-    def _target(self, row: sqlite3.Row) -> Target:
-        batches = self.conn.execute(
-            "SELECT * FROM target_batches WHERE target_id = ? ORDER BY batch_index", (row["id"],)
-        ).fetchall()
+    @staticmethod
+    def _target(row: sqlite3.Row, batches: list[sqlite3.Row]) -> Target:
         return Target(
             id=row["id"],
             name=row["name"],
@@ -234,6 +278,8 @@ class Repository:
             status=row["status"],
             created_at=row["created_at"],
             updated_at=row["updated_at"],
+            music_path=row["path"],
+            music_volume=row["volume"] if row["path"] else 40,
             batches=[
                 TargetBatch(
                     id=b["id"],
@@ -265,7 +311,7 @@ class Repository:
         draft = validation.validate_alarm_draft(draft)
         self._require_sound(draft.sound_id)
         alarm_id = new_id()
-        with self.conn:
+        with self.transaction():
             self.conn.execute(
                 "INSERT INTO alarms (id, name, hour_24, minute, repeat_days_json, sound_id,"
                 " snooze_interval_minutes, snooze_limit, mission_mode, mission_count,"
@@ -278,7 +324,7 @@ class Repository:
     def update_alarm(self, alarm_id: str, draft: AlarmDraft) -> Alarm:
         draft = validation.validate_alarm_draft(draft)
         self._require_sound(draft.sound_id)
-        with self.conn:
+        with self.transaction():
             self.conn.execute(
                 "UPDATE alarms SET name = ?, hour_24 = ?, minute = ?, repeat_days_json = ?,"
                 " sound_id = ?, snooze_interval_minutes = ?, snooze_limit = ?, mission_mode = ?,"
@@ -305,11 +351,11 @@ class Repository:
         )
 
     def set_alarm_enabled(self, alarm_id: str, enabled: bool) -> None:
-        with self.conn:
+        with self.transaction():
             self.conn.execute("UPDATE alarms SET enabled = ? WHERE id = ?", (int(enabled), alarm_id))
 
     def delete_alarm(self, alarm_id: str) -> None:
-        with self.conn:
+        with self.transaction():
             self.conn.execute("DELETE FROM alarms WHERE id = ?", (alarm_id,))
 
     @staticmethod
@@ -347,7 +393,7 @@ class Repository:
         draft = validation.validate_timer_draft(draft)
         self._require_sound(draft.sound_id)
         timer_id = new_id()
-        with self.conn:
+        with self.transaction():
             self.conn.execute(
                 "INSERT INTO timers (id, name, duration_seconds, sound_id, created_at)"
                 " VALUES (?, ?, ?, ?, ?)",
@@ -358,7 +404,7 @@ class Repository:
     def update_timer(self, timer_id: str, draft: TimerDraft) -> TimerPreset:
         draft = validation.validate_timer_draft(draft)
         self._require_sound(draft.sound_id)
-        with self.conn:
+        with self.transaction():
             self.conn.execute(
                 "UPDATE timers SET name = ?, duration_seconds = ?, sound_id = ? WHERE id = ?",
                 (draft.name, draft.duration_seconds, draft.sound_id, timer_id),
@@ -366,13 +412,57 @@ class Repository:
         return self.get_timer(timer_id)
 
     def delete_timer(self, timer_id: str) -> None:
-        with self.conn:
+        with self.transaction():
             self.conn.execute("DELETE FROM timers WHERE id = ?", (timer_id,))
 
     @staticmethod
     def _timer(row: sqlite3.Row) -> TimerPreset:
         return TimerPreset(
             row["id"], row["name"], row["duration_seconds"], row["sound_id"], row["created_at"]
+        )
+
+    def pending_run(self, target: Target) -> str | None:
+        row = self.conn.execute(
+            "SELECT id, plan_json FROM target_runs WHERE target_id=? AND finished_at IS NULL"
+            " ORDER BY rowid DESC LIMIT 1",
+            (target.id,),
+        ).fetchone()
+        if row and [b["id"] for b in json.loads(row["plan_json"])] == [b.id for b in target.batches]:
+            return row["id"]
+        return None
+
+    def start_run(self, target: Target, now: datetime) -> str:
+        run_id = new_id()
+        plan = [
+            {"id": b.id, "title": b.subtask_title, "seconds": b.planned_work_minutes * 60}
+            for b in target.batches
+        ]
+        self.conn.execute(
+            "INSERT INTO target_runs(id,target_id,name,tag,started_at,plan_json) VALUES(?,?,?,?,?,?)",
+            (
+                run_id,
+                target.id,
+                target.name,
+                target.tag_label,
+                now.strftime(LOG_TIMESTAMP_FORMAT),
+                json.dumps(plan, ensure_ascii=False),
+            ),
+        )
+        return run_id
+
+    def save_activity(self, run_id, batch_index, hours):
+        self.report_revision += 1
+        self.conn.executemany(
+            """INSERT INTO run_hours VALUES(?,?,?,?,?,?,?,?)
+               ON CONFLICT(run_id,batch_index,day,hour) DO UPDATE SET
+               work_ms=work_ms+excluded.work_ms, extra_ms=extra_ms+excluded.extra_ms,
+               extensions=extensions+excluded.extensions, completed=MAX(completed,excluded.completed)""",
+            [(run_id, batch_index, day, hour, *values) for (day, hour), values in hours.items()],
+        )
+
+    def finish_run(self, run_id, now):
+        self.conn.execute(
+            "UPDATE target_runs SET finished_at=? WHERE id=?", (now.strftime(LOG_TIMESTAMP_FORMAT), run_id)
         )
 
     def add_focus_log(
@@ -387,12 +477,15 @@ class Repository:
         subtask_completed: bool,
         target_id: str | None = None,
         batch_id: str | None = None,
+        run_id: str | None = None,
     ) -> FocusLog:
+        self.report_revision += 1
         log = FocusLog(
             id=new_id(),
             source_type=source_type,
             target_id=target_id,
             batch_id=batch_id,
+            run_id=run_id,
             title=title,
             tag_label=tag_label,
             started_at=started_at.strftime(LOG_TIMESTAMP_FORMAT),
@@ -401,11 +494,11 @@ class Repository:
             subtask_completed=bool(subtask_completed),
             local_date_key=ended_at.strftime("%Y-%m-%d"),
         )
-        with self.conn:
+        with self.transaction():
             self.conn.execute(
                 "INSERT INTO focus_logs (id, source_type, target_id, batch_id, title, tag_label,"
-                " started_at, ended_at, duration_seconds, subtask_completed, local_date_key)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " started_at, ended_at, duration_seconds, subtask_completed, local_date_key, run_id)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     log.id,
                     log.source_type,
@@ -418,46 +511,48 @@ class Repository:
                     log.duration_seconds,
                     int(log.subtask_completed),
                     log.local_date_key,
+                    log.run_id,
                 ),
             )
         return log
 
-    def report(self, period: str, anchor: date) -> ReportSummary:
-        if period == "week":
-            start = anchor - timedelta(days=anchor.weekday())
-            end = start + timedelta(days=6)
-            labels = WEEKDAY_SHORT
-        elif period == "day":
-            start = end = anchor
-            labels = tuple(f"{hour:02d}" for hour in range(24))
-        else:
-            raise ValueError(f"Unknown report period: {period}")
+    def preview_history_deletion(self, start: date, end: date, protected_id=None):
+        return history.preview(self.conn, start, end, protected_id)
 
+    def delete_history(self, selection: history.DeletionPreview, protected_id=None) -> bool:
+        with self.transaction():
+            if not self.conn.in_transaction:
+                self.conn.execute("BEGIN IMMEDIATE")
+            if not selection.has_data or selection != self.preview_history_deletion(
+                selection.start, selection.end, protected_id
+            ):
+                return False
+            history.remove(self.conn, selection)
+        self.report_revision += 1
+        return True
+
+    def focus_on(self, day: date) -> int:
+        """The Target home total, without loading report rows or their full plans."""
+        key = day.isoformat()
+        return self.conn.execute(
+            """SELECT
+           COALESCE((SELECT SUM(work_ms+extra_ms)/1000 FROM run_hours WHERE day=?),0)
+           + COALESCE((SELECT SUM(duration_seconds) FROM focus_logs WHERE local_date_key=?
+                AND source_type='target_batch' AND run_id IS NULL),0)""",
+            (key, key),
+        ).fetchone()[0]
+
+    def report(self, period: str, anchor: date) -> ReportSummary:
+        start, end, labels = history.bounds(period, anchor)
         rows = self.conn.execute(
-            "SELECT l.*, COALESCE(t.name, '') AS target_name FROM focus_logs l"
-            " LEFT JOIN targets t ON t.id = l.target_id"
+            "SELECT l.*, COALESCE(r.name,t.name, '') AS target_name FROM focus_logs l"
+            " LEFT JOIN targets t ON t.id = l.target_id LEFT JOIN target_runs r ON r.id=l.run_id"
             " WHERE l.local_date_key BETWEEN ? AND ? ORDER BY l.ended_at DESC, l.rowid DESC",
             (start.isoformat(), end.isoformat()),
         ).fetchall()
         logs = tuple(self._log(row) for row in rows)
 
-        buckets = [0] * len(labels)
-        for log in logs:
-            if period == "day":
-                index = int(log.ended_at[11:13])
-            else:
-                index = (date.fromisoformat(log.local_date_key) - start).days
-            buckets[index] += log.duration_seconds
-        return ReportSummary(
-            period=period,
-            start_date=start.isoformat(),
-            end_date=end.isoformat(),
-            task_completed=sum(1 for log in logs if log.subtask_completed),
-            total_seconds=sum(log.duration_seconds for log in logs),
-            bucket_labels=tuple(labels),
-            bucket_seconds=tuple(buckets),
-            logs=logs,
-        )
+        return history.summarize(self.conn, period, start, end, labels, logs)
 
     @staticmethod
     def _log(row: sqlite3.Row) -> FocusLog:
@@ -467,6 +562,7 @@ class Repository:
             source_type=row["source_type"],
             target_id=row["target_id"],
             batch_id=row["batch_id"],
+            run_id=row["run_id"],
             title=row["title"],
             tag_label=row["tag_label"],
             started_at=row["started_at"],
@@ -482,7 +578,7 @@ class Repository:
         return row["value"] if row else default
 
     def set_pref(self, key: str, value: str) -> None:
-        with self.conn:
+        with self.transaction():
             self.conn.execute(
                 "INSERT INTO app_preferences (key, value) VALUES (?, ?)"
                 " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -495,7 +591,7 @@ class Repository:
 
     def set_runtime(self, key: str, value: str | None) -> None:
         """Store or, with None, forget one piece of runtime state."""
-        with self.conn:
+        with self.transaction():
             if value is None:
                 self.conn.execute("DELETE FROM runtime_state WHERE key = ?", (key,))
             else:
@@ -512,14 +608,16 @@ class Repository:
             return [dict(row) for row in self.conn.execute(sql).fetchall()]
 
         targets = fetch("SELECT * FROM targets ORDER BY created_at, rowid")
+        batches = self._group_batches()
         for target in targets:
-            batches = self.conn.execute(
-                "SELECT id, batch_index, subtask_title, planned_work_minutes, planned_break_minutes,"
-                " break_type, status, actual_work_seconds, snooze_seconds_used, snooze_count,"
-                " completed_at FROM target_batches WHERE target_id = ? ORDER BY batch_index",
-                (target["id"],),
-            ).fetchall()
-            target["batches"] = [dict(row) for row in batches]
+            target["batches"] = []
+            for batch in batches.pop(target["id"], []):
+                item = dict(batch)
+                del item["target_id"]
+                target["batches"].append(item)
+        runs = fetch("SELECT * FROM target_runs ORDER BY rowid")
+        for run in runs:
+            run["plan"] = json.loads(run.pop("plan_json"))
         alarms = fetch("SELECT * FROM alarms ORDER BY rowid")
         for alarm in alarms:
             alarm["repeat_days"] = json.loads(alarm.pop("repeat_days_json") or "[]")
@@ -529,6 +627,8 @@ class Repository:
                 " WHERE source_type = 'custom' ORDER BY rowid"
             ),
             "targets": targets,
+            "target_runs": runs,
+            "run_hours": fetch("SELECT * FROM run_hours ORDER BY rowid"),
             "alarms": alarms,
             "timers": fetch("SELECT * FROM timers ORDER BY rowid"),
             "focus_logs": fetch("SELECT * FROM focus_logs ORDER BY ended_at, rowid"),
@@ -540,9 +640,13 @@ class Repository:
 
     def replace_all(self, data: dict, sound_file_exists: Callable[[dict], bool]) -> None:
         """Swap in validated backup rows. One transaction: any failure leaves the old data."""
-        with self.conn:
+        self.report_revision += 1
+        with self.transaction():
             for statement in (
+                "DELETE FROM runtime_state",
+                "DELETE FROM app_preferences",
                 "DELETE FROM focus_logs",
+                "DELETE FROM target_runs",
                 "DELETE FROM target_batches",
                 "DELETE FROM targets",
                 "DELETE FROM alarms",
@@ -550,14 +654,17 @@ class Repository:
             ):
                 self.conn.execute(statement)
 
+            known = {
+                row["id"] for row in self.conn.execute("SELECT id FROM sounds WHERE source_type = 'bundled'")
+            }
             for sound in data["sounds"]:
                 if sound_file_exists(sound):
+                    known.add(sound["id"])
                     self.conn.execute(
                         "INSERT OR REPLACE INTO sounds (id, display_name, source_type, file_path,"
                         " duration_seconds) VALUES (?, ?, 'custom', ?, ?)",
                         (sound["id"], sound["display_name"], sound["file_path"], sound["duration_seconds"]),
                     )
-            known = {row["id"] for row in self.conn.execute("SELECT id FROM sounds").fetchall()}
 
             def usable(sound_id: str) -> str:
                 return sound_id if sound_id in known else DEFAULT_SOUND_ID
@@ -644,8 +751,8 @@ class Repository:
             )
             self.conn.executemany(
                 "INSERT INTO focus_logs (id, source_type, target_id, batch_id, title, tag_label,"
-                " started_at, ended_at, duration_seconds, subtask_completed, local_date_key)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " started_at, ended_at, duration_seconds, subtask_completed, local_date_key, run_id)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 [
                     (
                         log["id"],
@@ -659,9 +766,30 @@ class Repository:
                         log["duration_seconds"],
                         log["subtask_completed"],
                         log["local_date_key"],
+                        log.get("run_id"),
                     )
                     for log in data["focus_logs"]
                 ],
+            )
+            self.conn.executemany(
+                "INSERT INTO target_runs VALUES(?,?,?,?,?,?,?)",
+                [
+                    (
+                        r["id"],
+                        r["target_id"],
+                        r["name"],
+                        r["tag"],
+                        r["started_at"],
+                        r["finished_at"],
+                        json.dumps(r["plan"], ensure_ascii=False),
+                    )
+                    for r in data["target_runs"]
+                ],
+            )
+            self.conn.executemany(
+                "INSERT INTO run_hours VALUES(:run_id,:batch_index,:day,:hour,"
+                ":work_ms,:extra_ms,:extensions,:completed)",
+                data["run_hours"],
             )
             for key, value in data["preferences"].items():
                 self.conn.execute(

@@ -129,7 +129,7 @@ install_app() {
     cp -R "$ROOT/src/productime" "$staging/productime"
     find "$staging" -type d -name '__pycache__' -prune -exec rm -rf -- {} +
     mkdir "$staging/Assets"
-    cp "$ROOT"/Assets/*.mp3 "$ROOT/Assets/Productime Icon.png" "$staging/Assets/"
+    cp "$ROOT"/Assets/*-alarm.mp3 "$ROOT"/Assets/*-alarm-clock.mp3 "$ROOT"/Assets/*.wav "$staging/Assets/"
     # Swap the finished copy in, so a failed copy never leaves a half-installed app.
     remove_app_dir
     mkdir -p "$(dirname "$APP_DIR")"

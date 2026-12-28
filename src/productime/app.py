@@ -49,6 +49,7 @@ class ProductimeApp(Adw.Application):
         window_size: tuple[int, int] | None = None,
         config_dir: Path | None = None,
         show_welcome: bool = True,
+        show_splash: bool = True,
     ):
         if flags is None:
             flags = Gio.ApplicationFlags.DEFAULT_FLAGS | Gio.ApplicationFlags.CAN_OVERRIDE_APP_ID
@@ -58,6 +59,8 @@ class ProductimeApp(Adw.Application):
         self._notifier_override = notifier
         self._window_size = window_size
         self._show_welcome = show_welcome
+        self.show_splash = show_splash
+        self._immediate = False
         self._wakeup_id = 0
         self._services_open = False
         self._held = False
@@ -116,7 +119,7 @@ class ProductimeApp(Adw.Application):
             search=self.search,
             describe=self.describe_results,
             activate=self.activate_result,
-            launch=lambda _terms: self.activate(),
+            launch=lambda _terms: self.present_immediate(),
         )
         self._search_provider.register(connection, f"{object_path}/SearchProvider")
         return True
@@ -137,6 +140,13 @@ class ProductimeApp(Adw.Application):
             self.theme = ThemeManager(_NoPreferences())
             self.theme.install(Gdk.Display.get_default())
 
+    def present_immediate(self):
+        self._immediate = True
+        try:
+            self.activate()
+        finally:
+            self._immediate = False
+
     def do_activate(self) -> None:
         if self._start_hidden:
             # Started at login: stay in the background until something needs the window.
@@ -146,11 +156,23 @@ class ProductimeApp(Adw.Application):
         first_window = self.window is None
         if first_window:
             self.window = self._build_window()
+        opening = first_window or not self.window.get_visible()
+        if not self.startup_error and (self._immediate or self.window.splash.mode == "outro"):
+            self.window.splash.cancel()
         self.window.set_visible(True)
         self.window.present()
         first_run = self.startup_error is None and self.repo.get_pref("onboarding_done", "0") != "1"
-        if first_window and first_run and self._show_welcome:
-            self.window.open_welcome()
+        if (
+            opening
+            and not self.startup_error
+            and not self._immediate
+            and not self._pending_open
+            and not self.scheduler.current_alert()
+        ):
+            self.window.splash.next_greeting()
+            welcome = self.window.open_welcome if first_run and self._show_welcome else None
+            if not self.window.welcome_animation(welcome) and welcome:
+                welcome()
         if self._pending_open:
             action, self._pending_open = self._pending_open, None
             self.open_quick_action(action)
@@ -170,6 +192,7 @@ class ProductimeApp(Adw.Application):
             volume=self._int_pref("volume", 100),
             muted=self.repo.get_pref("muted", "0") == "1",
         )
+        self.apply_effects()
         base_notifier = self._notifier_override or DesktopNotifier(self)
         self.notifier = FilteredNotifier(base_notifier, lambda key: self.repo.get_pref(key, "1") == "1")
         self.scheduler = Scheduler(
@@ -184,10 +207,11 @@ class ProductimeApp(Adw.Application):
         self.update_hold()
 
     def _on_scheduler_changed(self) -> None:
+        self.audio.sync_music(self.scheduler.session)
         self.update_hold()
         # Started at login there is no window yet: an alert is what brings it up.
         if self.window is None and self.scheduler.current_alert() is not None:
-            self.activate()
+            self.present_immediate()
 
     def update_hold(self) -> None:
         """Stay alive without a window only while the user wants it and something is pending."""
@@ -211,6 +235,16 @@ class ProductimeApp(Adw.Application):
         self.theme.apply_saved_preference()
         self.audio.set_volume(self._int_pref("volume", 100))
         self.audio.set_muted(self.repo.get_pref("muted", "0") == "1")
+        self.apply_effects()
+
+    def apply_effects(self) -> None:
+        # The override never overwrites the user's separate motion and sound choices.
+        self.lightweight = self.repo.get_pref("lightweight_mode", "0") == "1"
+        self.audio.interaction_sounds = (
+            not self.lightweight and self.repo.get_pref("interaction_sounds", "1") == "1"
+        )
+        if self.window:
+            self.window.apply_motion()
 
     def close_services(self) -> None:
         if self._wakeup_id:
@@ -267,7 +301,7 @@ class ProductimeApp(Adw.Application):
     def _install_actions(self) -> None:
         handlers = {
             "quit": (None, lambda _v: self.quit_app()),
-            "present": (None, lambda _v: self.activate()),
+            "present": (None, lambda _v: self.present_immediate()),
             "open": ("s", lambda v: self.open_quick_action(v.get_string())),
             "gate-complete": (None, lambda _v: self._act(self.scheduler.complete_subtask)),
             "gate-snooze": ("i", lambda v: self._act(self.scheduler.snooze_session, v.get_int32())),
@@ -288,6 +322,11 @@ class ProductimeApp(Adw.Application):
             self.set_accels_for_action(f"win.nav::{name}", [f"<Control>{index}"])
 
     def quit_app(self) -> None:
+        if self.window and not self.startup_error and self.window.goodbye(self._quit_now):
+            return
+        self._quit_now()
+
+    def _quit_now(self):
         self.close_window()
         self.quit()
 
@@ -298,7 +337,7 @@ class ProductimeApp(Adw.Application):
         try:
             method(*args)
         except (SchedulerError, InvalidTransition, ValueError) as error:
-            self.activate()
+            self.present_immediate()
             if self.window is not None and hasattr(self.window, "toast"):
                 self.window.toast(str(error))
             return False
@@ -306,7 +345,7 @@ class ProductimeApp(Adw.Application):
 
     def open_quick_action(self, action: str) -> None:
         """Dock menu entries: open the window on the matching view and start the action."""
-        self.activate()
+        self.present_immediate()
         window = self.window
         if window is None or self.startup_error is not None:
             return
@@ -350,7 +389,7 @@ class ProductimeApp(Adw.Application):
 
     def activate_result(self, key: str) -> None:
         kind, _sep, item_id = key.partition(":")
-        self.activate()
+        self.present_immediate()
         window = self.window
         if window is None or self.startup_error is not None:
             return
@@ -360,6 +399,7 @@ class ProductimeApp(Adw.Application):
             window.view("today").start_target(item_id)
         elif kind == "timer" and self._act(self.scheduler.start_timer, item_id):
             window.navigate("timer", show_editor=False)
+            window.view("timer").show_focus(item_id)
 
 
 def run(argv: list[str]) -> int:

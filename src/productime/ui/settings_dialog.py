@@ -1,9 +1,10 @@
 """Settings: appearance, sound, notifications, background behaviour, data and backup, about."""
 
-from gi.repository import Adw, Gtk
+from gi.repository import Adw, GObject, Gtk
 
 from ..paths import APP_NAME
 from ..services import desktop_integration
+from . import pio
 from .widgets.controls import bind_escape
 
 NOTIFICATION_ROWS = (
@@ -60,7 +61,48 @@ class SettingsDialog(Adw.PreferencesDialog):
         row = _row(Adw.ActionRow, "Theme", "System follows the GNOME style setting.")
         row.add_suffix(self.theme_toggle)
         group.add(row)
+        self.lightweight_row = _row(
+            Adw.SwitchRow,
+            "Lightweight mode",
+            "Turn off animations and interaction sounds. Alarms, timers and focus music keep their settings.",
+        )
+        self.lightweight_row.connect("notify::active", self._on_lightweight)
+        group.add(self.lightweight_row)
+        self.motion_row = _row(Adw.ComboRow, "Motion", "Respects the system animation setting.")
+        self.motion_row.set_model(Gtk.StringList.new(["Full", "Reduced", "Off"]))
+        self.motion_row.connect("notify::selected", self._on_motion)
+        group.add(self.motion_row)
+        self.splash_row = _row(
+            Adw.SwitchRow, "Welcome animation", "Show Pio when opening and closing Productime."
+        )
+        self.splash_row.connect("notify::active", self._on_motion)
+        group.add(self.splash_row)
+        self.preview_row = Adw.ButtonRow(
+            title="Preview Animation", start_icon_name="media-playback-start-symbolic"
+        )
+        self.preview_row.connect("activated", self._preview_animation)
+        group.add(self.preview_row)
         return group
+
+    def _on_lightweight(self, row, _param):
+        if not self._syncing:
+            self._app.repo.set_pref("lightweight_mode", "1" if row.get_active() else "0")
+            self._app.apply_effects()
+            self.sync()
+
+    def _preview_animation(self, row):
+        self.connect("closed", lambda *_: self._window.welcome_animation(preview=True))
+        self.close()
+
+    def _on_motion(self, row, _param):
+        if self._syncing:
+            return
+        if row is self.motion_row:
+            self._app.repo.set_pref("motion", ("full", "reduced", "off")[row.get_selected()])
+        else:
+            self._app.repo.set_pref("splash", "1" if row.get_active() else "0")
+        self._window.apply_motion()
+        self.sync()
 
     def _sound_group(self) -> Adw.PreferencesGroup:
         group = Adw.PreferencesGroup(title="Sound")
@@ -76,6 +118,27 @@ class SettingsDialog(Adw.PreferencesDialog):
         self.mute_row.connect("notify::active", self._on_mute_changed)
         group.add(volume_row)
         group.add(self.mute_row)
+        self.interaction_row = _row(
+            Adw.SwitchRow, "Interaction sounds", "Play short sounds for the welcome, buttons and saves."
+        )
+        self.interaction_row.connect("notify::active", self._on_interaction)
+        group.add(self.interaction_row)
+        sample = _row(Adw.ActionRow, "Preview sound")
+        self.effect_choice = Gtk.DropDown.new_from_strings(["Tap", "Start", "Pause", "Success", "Welcome"])
+        self.effect_choice.set_valign(Gtk.Align.CENTER)
+        sample.add_suffix(self.effect_choice)
+        self.effect_preview = Gtk.Button(
+            icon_name="media-playback-start-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Play sound"
+        )
+        self.effect_preview.connect(
+            "clicked",
+            lambda _b: self._app.audio.interact(
+                ("tap", "start", "pause", "success", "drop")[self.effect_choice.get_selected()]
+            ),
+        )
+        sample.add_suffix(self.effect_preview)
+        self.interaction_row.bind_property("active", sample, "sensitive", GObject.BindingFlags.SYNC_CREATE)
+        group.add(sample)
         return group
 
     def _notification_group(self) -> Adw.PreferencesGroup:
@@ -123,13 +186,22 @@ class SettingsDialog(Adw.PreferencesDialog):
             title="Open Data Folder", start_icon_name="folder-open-symbolic", use_markup=False
         )
         self.folder_row.connect("activated", lambda _r: self._window.open_data_folder())
-        for row in (self.save_row, self.restore_row, self.folder_row):
+        self.history_row = Adw.ButtonRow(title="Clear History", start_icon_name="user-trash-symbolic")
+        self.history_row.connect("activated", self._clear_history)
+        for row in (self.save_row, self.restore_row, self.folder_row, self.history_row):
             group.add(row)
         return group
 
+    def _clear_history(self, _row):
+        from .history_dialog import HistoryDialog
+
+        self.history_dialog = HistoryDialog(self._window)
+        self.history_dialog.present(self._window)
+
     def _about_group(self) -> Adw.PreferencesGroup:
         group = Adw.PreferencesGroup(title="About")
-        version = _row(Adw.ActionRow, APP_NAME, f"Version {self._app.version}. MIT License.")
+        version = _row(Adw.ActionRow, APP_NAME, f"{pio.TAGLINE}\nVersion {self._app.version}. MIT License.")
+        version.add_prefix(self._window._brand_image(48))
         self.welcome_row = Adw.ButtonRow(
             title="Show Welcome Again", start_icon_name="productime-today-symbolic", use_markup=False
         )
@@ -141,9 +213,19 @@ class SettingsDialog(Adw.PreferencesDialog):
     def sync(self) -> None:
         repo = self._app.repo
         self._syncing = True
+        light = self._app.lightweight
+        self.lightweight_row.set_active(light)
+        self.motion_row.set_sensitive(not light)
+        self.motion_row.set_selected(("full", "reduced", "off").index(self._window.motion))
+        enabled = self._window.motion != "off"
+        self.splash_row.set_active(not light and self._window.splash_enabled)
+        self.splash_row.set_sensitive(not light)
+        self.preview_row.set_sensitive(enabled)
+        self.interaction_row.set_sensitive(not light)
         self.theme_toggle.set_active_name(self._app.theme.scheme)
         self.volume_scale.set_value(self._app.audio.volume)
         self.mute_row.set_active(self._app.audio.muted)
+        self.interaction_row.set_active(self._app.audio.interaction_sounds)
         for key, row in self.notification_rows.items():
             row.set_active(repo.get_pref(key, "1") == "1")
         self.keep_running_row.set_active(self._window.keep_running_when_closed())
@@ -160,6 +242,11 @@ class SettingsDialog(Adw.PreferencesDialog):
             return
         self._app.audio.set_volume(value)
         self._app.repo.set_pref("volume", str(value))
+
+    def _on_interaction(self, row, _param):
+        if not self._syncing:
+            self._app.audio.interaction_sounds = row.get_active()
+            self._app.repo.set_pref("interaction_sounds", "1" if row.get_active() else "0")
 
     def _on_mute_changed(self, row, _param) -> None:
         if self._syncing:

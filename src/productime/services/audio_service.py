@@ -3,12 +3,13 @@
 import os
 import re
 import stat
+import time
 import uuid
 from collections.abc import Callable
 from pathlib import Path
 
 from ..db.repositories import Repository
-from ..domain.models import DEFAULT_SOUND_ID, Sound
+from ..domain.models import DEFAULT_SOUND_ID, Sound, TargetPhase
 
 ALLOWED_EXTENSIONS = {".mp3": "mp3", ".wav": "wav", ".ogg": "ogg", ".flac": "flac", ".m4a": "m4a"}
 MAX_IMPORT_BYTES = 50 * 1024 * 1024
@@ -83,6 +84,28 @@ def probe_duration(path: Path) -> float:
     if duration <= 0:
         raise AudioImportError("This audio file has no playable length.")
     return round(duration, 3)
+
+
+def music_file(path: Path) -> Path:
+    return _check_music(path)[0]
+
+
+def _check_music(path: Path) -> tuple[Path, bool]:
+    """Only an explicitly chosen, regular local audio file can be used for focus music."""
+    extension = path.suffix.lower()
+    if not path.is_absolute() or extension not in ALLOWED_EXTENSIONS:
+        raise AudioImportError("Choose a local MP3, WAV, OGG, FLAC, or M4A file.")
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as handle:
+            info = os.fstat(fd)
+            header = handle.read(22) if stat.S_ISREG(info.st_mode) else b""
+            if sniff_audio_kind(header) != ALLOWED_EXTENSIONS[extension]:
+                raise AudioImportError("Choose a playable audio file.")
+    except OSError as error:
+        raise AudioImportError("Focus music is unavailable. Choose the file again.") from error
+    # A WAV can contain compressed audio. Only a leading PCM fmt chunk can skip playbin.
+    return path, extension == ".wav" and header[12:16] == b"fmt " and header[20:22] == b"\x01\x00"
 
 
 class SoundLibrary:
@@ -190,13 +213,16 @@ class SoundLibrary:
 
 
 class LoopPlayer:
-    """One playbin. Holds a pipeline only while sound is playing."""
+    """Hold a pipeline only while sound is playing."""
 
-    def __init__(self, audio_sink: str | None = None):
+    def __init__(self, audio_sink: str | None = None, *, effect=False):
         self._sink_description = audio_sink
+        self._effect = effect
+        self._volume_control = None
         self._pipeline = None
         self._bus = None
         self._bus_handler = 0
+        self._paused = False
         self._loop = False
         self._segment_armed = False
         self._on_error: Callable[[str], None] | None = None
@@ -220,18 +246,38 @@ class LoopPlayer:
         *,
         loop: bool,
         volume: float,
+        pcm: bool = False,
         on_error: Callable[[str], None] | None = None,
         on_finished: Callable[[], None] | None = None,
     ) -> None:
         gst = _gst()
         self.stop()
-        pipeline = gst.ElementFactory.make("playbin", None)
-        pipeline.set_property("uri", gst.filename_to_uri(str(path)))
-        pipeline.set_property("flags", _PLAY_FLAGS_AUDIO_ONLY)
-        pipeline.set_property("volume", max(0.0, min(1.0, volume)))
-        if self._sink_description:
-            pipeline.set_property("audio-sink", gst.parse_bin_from_description(self._sink_description, True))
+        if self._effect or pcm:
+            from gi.repository import GLib
+
+            sink = self._sink_description or "autoaudiosink"
+            try:
+                pipeline = gst.parse_launch(
+                    "filesrc name=file ! wavparse ! audioconvert ! audioresample ! volume name=gain ! " + sink
+                )
+            except GLib.Error:
+                if on_error:
+                    on_error("PCM playback is unavailable.")
+                return
+            pipeline.get_by_name("file").set_property("location", str(path))
+            self._volume_control = pipeline.get_by_name("gain")
+        else:
+            pipeline = gst.ElementFactory.make("playbin", None)
+            pipeline.set_property("uri", gst.filename_to_uri(str(path)))
+            pipeline.set_property("flags", _PLAY_FLAGS_AUDIO_ONLY)
+            if self._sink_description:
+                pipeline.set_property(
+                    "audio-sink", gst.parse_bin_from_description(self._sink_description, True)
+                )
+            self._volume_control = pipeline
         self._pipeline = pipeline
+        self.set_volume(volume)
+        self._paused = False
         self._loop = loop
         self._segment_armed = False
         self._on_error = on_error
@@ -245,7 +291,14 @@ class LoopPlayer:
 
     def set_volume(self, volume: float) -> None:
         if self._pipeline is not None:
-            self._pipeline.set_property("volume", max(0.0, min(1.0, volume)))
+            self._volume_control.set_property("volume", max(0.0, min(1.0, volume)))
+
+    def set_paused(self, paused: bool):
+        if self._pipeline is None or self._paused == paused:
+            return
+        self._paused = paused
+        gst = _gst()
+        self._pipeline.set_state(gst.State.PAUSED if paused else gst.State.PLAYING)
 
     def stop(self) -> None:
         if self._pipeline is None:
@@ -256,6 +309,7 @@ class LoopPlayer:
         # NULL releases the decoder and audio device, which is what keeps idle RAM low.
         self._pipeline.set_state(gst.State.NULL)
         self._pipeline = None
+        self._volume_control = None
         self._bus = None
         self._on_error = None
         self._on_finished = None
@@ -277,7 +331,8 @@ class LoopPlayer:
                 gst.SeekType.NONE,
                 -1,
             )
-            pipeline.set_state(gst.State.PLAYING)
+            if not self._paused:
+                pipeline.set_state(gst.State.PLAYING)
         elif kind == gst.MessageType.SEGMENT_DONE and self._loop:
             self.loop_count += 1
             # A non-flushing segment seek restarts the clip without a gap.
@@ -321,6 +376,13 @@ class AudioService:
         self.library = library
         self._alert = LoopPlayer(audio_sink)
         self._preview = LoopPlayer(audio_sink)
+        self._music = LoopPlayer(audio_sink)
+        self._effect = LoopPlayer(audio_sink, effect=True)
+        self._music_path = None
+        self._music_paused = False
+        self._music_volume = 0.4
+        self._last_effect = -1.0
+        self.interaction_sounds = True
         self._volume = max(0, min(100, volume))
         self._muted = muted
         self._preview_done: Callable[[], None] | None = None
@@ -328,6 +390,16 @@ class AudioService:
         self.preview_sound_id: str | None = None
         self.last_error: str | None = None
         self.on_error: Callable[[str], None] | None = None
+
+    @property
+    def interaction_sounds(self) -> bool:
+        return self._interactions
+
+    @interaction_sounds.setter
+    def interaction_sounds(self, enabled: bool) -> None:
+        self._interactions = enabled
+        if not enabled:
+            self._effect.stop()
 
     @property
     def effective_volume(self) -> float:
@@ -362,6 +434,82 @@ class AudioService:
     def _apply_volume(self) -> None:
         self._alert.set_volume(self.effective_volume)
         self._preview.set_volume(self.effective_volume)
+        self._effect.set_volume(self.effective_volume * 0.55)
+        self._music.set_volume(0 if self.muted else self._music_volume)
+
+    def interact(self, kind="tap"):
+        if kind not in ("tap", "start", "pause", "success", "drop"):
+            return
+        if kind == "drop" and self._music.has_pipeline:
+            return
+        now = time.monotonic()
+        if (
+            not self.interaction_sounds
+            or not self.effective_volume
+            or self.alert_sound_id
+            or self._preview.has_pipeline
+            or now - self._last_effect < 0.12
+        ):
+            return
+        self._last_effect = now
+        self._effect.play(
+            self.library.assets_dir / f"ui-water-{kind}.wav", loop=False, volume=self.effective_volume * 0.55
+        )
+
+    def chime(self, sound_id):
+        self.stop_preview()
+        self._effect.stop()
+        path = self._playable_path(sound_id)
+        if path:
+            self._alert.play(path, loop=False, volume=self.effective_volume)
+
+    def sync_music(self, session):
+        phase = session.state.phase if session else None
+        path = session.target.music_path if session else None
+        if not path or phase not in (TargetPhase.WORKING, TargetPhase.SNOOZING, TargetPhase.PAUSED_WORK):
+            self._music.stop()
+            self._music_path = None
+            return
+        self._music_paused = phase is TargetPhase.PAUSED_WORK
+        self._music_volume = session.target.music_volume / 100
+        if self._music_path != path:
+            self._music.stop()
+            if self._music_paused:
+                return
+            self._music_path = path
+            try:
+                local, pcm = _check_music(Path(path))
+            except AudioImportError as error:
+                self._report(str(error))
+                return
+            self._music.play(
+                local,
+                loop=True,
+                pcm=pcm,
+                volume=0 if self.muted else self._music_volume,
+                on_error=lambda _: self._report("Focus music could not be played."),
+            )
+        self._sync_music_pause()
+
+    def _sync_music_pause(self):
+        self._music.set_paused(
+            self._music_paused or self.alert_sound_id is not None or self._preview.has_pipeline
+        )
+
+    def preview_music(self, path, volume, done):
+        if self.alert_sound_id:
+            return
+        local = music_file(path)
+        self.stop_preview()
+        self._preview_done = done
+        self._preview.play(
+            local,
+            loop=False,
+            volume=0 if self.muted else volume / 100,
+            on_finished=self._finish_preview,
+            on_error=self._preview_failed,
+        )
+        self._sync_music_pause()
 
     def _report(self, message: str) -> None:
         self.last_error = message
@@ -382,8 +530,10 @@ class AudioService:
     def start_alert(self, sound_id: str) -> None:
         if self.alert_sound_id == sound_id and self._alert.has_pipeline:
             return
-        self.stop_preview()
         self.alert_sound_id = sound_id
+        self._effect.stop()
+        self.stop_preview()
+        self._sync_music_pause()
         path = self._playable_path(sound_id)
         if path is None:
             return
@@ -408,6 +558,7 @@ class AudioService:
     def stop_alert(self) -> None:
         self._alert.stop()
         self.alert_sound_id = None
+        self._sync_music_pause()
 
     def preview(self, sound_id: str, on_finished: Callable[[], None] | None = None) -> bool:
         if self.alert_sound_id is not None:
@@ -427,6 +578,7 @@ class AudioService:
             on_finished=self._finish_preview,
             on_error=self._preview_failed,
         )
+        self._sync_music_pause()
         return True
 
     def _preview_failed(self, message: str) -> None:
@@ -436,6 +588,7 @@ class AudioService:
     def _finish_preview(self) -> None:
         done, self._preview_done = self._preview_done, None
         self.preview_sound_id = None
+        self._sync_music_pause()
         if done:
             done()
 
@@ -444,5 +597,7 @@ class AudioService:
         self._finish_preview()
 
     def shutdown(self) -> None:
+        self._music.stop()
+        self._effect.stop()
         self.stop_preview()
         self.stop_alert()

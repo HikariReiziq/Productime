@@ -100,6 +100,8 @@ CREATE INDEX IF NOT EXISTS idx_focus_logs_date ON focus_logs(local_date_key);
 
 # Only the file name is stored; it is resolved against the Assets folder at playback time.
 BUNDLED_SOUNDS = (
+    ("bundled-interface", "Interface Chime", "mixkit-software-interface-remove-2576.wav", 2.156),
+    ("bundled-urgent", "Urgent Tone", "mixkit-urgent-simple-tone-loop-2976.wav", 9.484),
     ("bundled-8footdino", "8-Foot Dino on Scratch", "8footdino_on_scratch-alarm.mp3", 22.96),
     ("bundled-biohazard", "Biohazard", "biohazard-alarm.mp3", 50.0),
     ("bundled-community", "Community", "community-alarm.mp3", 6.12),
@@ -109,7 +111,7 @@ BUNDLED_SOUNDS = (
 )
 
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 # Version 2 adds the click mission. SQLite cannot change a CHECK constraint in place, so the
 # alarms table is rebuilt and every row copied, all in one transaction.
@@ -131,6 +133,7 @@ CREATE TABLE alarms_upgrade (
   mission_clicks INTEGER NOT NULL DEFAULT 30 CHECK (mission_clicks BETWEEN 10 AND 200)
 );
 """
+
 
 def _upgrade_alarms(conn: sqlite3.Connection) -> None:
     columns = {row[1] for row in conn.execute("PRAGMA table_info(alarms)").fetchall()}
@@ -156,10 +159,32 @@ def _upgrade_alarms(conn: sqlite3.Connection) -> None:
 
 def apply(conn: sqlite3.Connection) -> None:
     conn.executescript(SCHEMA)
-    if conn.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    if version < 2:
         _upgrade_alarms(conn)
-        conn.execute("PRAGMA user_version = 2")
+    if version < 3:
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if "run_id" not in {r[1] for r in conn.execute("PRAGMA table_info(focus_logs)")}:
+                conn.execute("ALTER TABLE focus_logs ADD COLUMN run_id TEXT")
+            # Local file permissions do not travel with a portable backup.
+            conn.execute("""CREATE TABLE IF NOT EXISTS target_music (
+                target_id TEXT PRIMARY KEY REFERENCES targets(id) ON DELETE CASCADE,
+                path TEXT NOT NULL, volume INTEGER NOT NULL CHECK(volume BETWEEN 0 AND 100))""")
+            # A run owns its original plan independently of edits to the reusable target.
+            conn.execute("""CREATE TABLE IF NOT EXISTS target_runs (
+                id TEXT PRIMARY KEY, target_id TEXT NOT NULL, name TEXT NOT NULL, tag TEXT NOT NULL,
+                started_at TEXT NOT NULL, finished_at TEXT, plan_json TEXT NOT NULL)""")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_runs_target ON target_runs(target_id)")
+            conn.execute("""CREATE TABLE IF NOT EXISTS run_hours (
+                run_id TEXT NOT NULL REFERENCES target_runs(id) ON DELETE CASCADE,
+                batch_index INTEGER NOT NULL, day TEXT NOT NULL, hour INTEGER NOT NULL,
+                work_ms INTEGER NOT NULL, extra_ms INTEGER NOT NULL, extensions INTEGER NOT NULL,
+                completed INTEGER NOT NULL, PRIMARY KEY(run_id,batch_index,day,hour))""")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_hours_day ON run_hours(day,run_id)")
+            conn.execute("PRAGMA user_version = 3")
     with conn:
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_log_batch ON focus_logs(run_id,batch_id)")
         conn.executemany(
             "INSERT OR IGNORE INTO sounds (id, display_name, source_type, file_path, duration_seconds)"
             " VALUES (?, ?, 'bundled', ?, ?)",
