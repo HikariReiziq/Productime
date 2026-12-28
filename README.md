@@ -11,7 +11,7 @@
 
   <a href="https://github.com/HikariReiziq/Productime/releases/download/v2.0.0/productime-2.0.0-1.fc44.noarch.rpm"><img alt="Download Productime 2.0.0 RPM for Fedora 44" src="https://img.shields.io/badge/Fedora_44-Download_RPM_2.0.0-2461EE?style=for-the-badge&amp;logo=fedora&amp;logoColor=white"></a>
 
-  <p><a href="#install">Install</a> · <a href="#your-first-target">First target</a> · <a href="#tech-stack">Tech stack</a> · <a href="#documentation">Documentation</a></p>
+  <p><a href="#install">Install</a> · <a href="#your-first-target">First target</a> · <a href="#read-the-report">Report</a> · <a href="#screenshots">Screenshots</a> · <a href="#tech-stack">Tech stack</a> · <a href="#documentation">Documentation</a></p>
 
   <a href="docs/previews/productime-demo.mp4"><img src="docs/screenshots/v2/focus.png" width="920" alt="A four-batch presentation plan with a countdown and a timeline of work and breaks"></a>
 
@@ -19,8 +19,8 @@
 </div>
 
 **Which version am I looking at?** The [public release](https://github.com/HikariReiziq/Productime/releases/tag/v2.0.0) is v2.0.0.
-The screenshots and demo show v2.0.1 on `main`, including the guided tour, new icons and simpler
-extra-time controls. [Run the current source](#run-from-source) to try those changes.
+The guide and demo cover **v2.0.2 on main**. [Run the current source](#run-from-source)
+to try the updated Report, the guided tour and the new extra-time controls.
 
 ## The problem
 
@@ -94,14 +94,14 @@ keeps your saved data.
    and *Rehearse the talk*. Each title can hold up to 160 characters.
 4. Optionally choose a local song under **Focus music**. It loops during work and stops for breaks.
    Select **Save Target**, then **Start Focus**.
-5. Switch between **Duration** and **Clock** to check the remaining plan. In v2.0.1 the active
+5. Switch between **Duration** and **Clock** to check the remaining plan. The active
    work block is blue, breaks are green and a paused session turns grey.
 6. At the end of a batch, mark the subtask done or extend it. Confirm the next batch when
    you're ready. After the last break, choose **Finish Target**.
 
 ### Need more time?
 
-In v2.0.1 choose **1, 3, 5 or 10 min** for a quick extension. For another duration, choose
+Choose **1, 3, 5 or 10 min** for a quick extension. For another duration, choose
 **Custom**, type 1 to 120 minutes and press **Add time** or **Enter**. Each extension uses
 one snooze from the target's allowance.
 
@@ -109,34 +109,77 @@ one snooze from the target's allowance.
 | --- | --- | --- |
 | ![Pio above the check-off button and four extension presets](docs/screenshots/v2/batch-complete.png) | ![A single field for extra minutes, a back arrow and Add time](docs/screenshots/v2/custom-minutes.png) | ![A blue ring and arrow highlight Report on the bottom bar](docs/screenshots/v2/compact-tour.png) |
 
-### Read the report
+## Read the report
 
-Open **Report** and select a day, week or month. Expand a target to see each subtask.
-If you finish four subtasks and only one needs an extension, your on-time rate is **75%**.
-An extra five minutes on a fully worked 100-minute plan gives 105 minutes of focus.
-Breaks, pauses and standalone timers stay outside that total.
+Open **Report** and choose **Day**, **Week** or **Month**. In this sample month, you
+finished **8 of 10 subtasks**. Six of those eight needed no extra time, so the on-time
+rate is **75%**. Two subtasks are still open. Select **View evidence** to see which
+subtasks led to Pio's suggestion.
 
-[View the monthly report](docs/screenshots/v2/month-display.png) ·
-[View the target editor](docs/screenshots/v2/editor.png)
+![Monthly overview with eight completed subtasks, a 75% on-time rate and the planned and actual focus chart](docs/screenshots/v2/month-display.png)
+
+| To answer this question | Look here |
+| --- | --- |
+| How much of my plan did I finish? | **Target breakdown** shows the original plan for each run. Expand a target to see its subtasks. Confirm the final rest to finish the target. |
+| Was my estimate close? | **Estimation review** compares the full time spent on completed subtasks with their original estimates. Expand the summary to see individual differences. |
+| Where did I need more time? | **Extra focus time** separates extension requests from the time you used. In the example, three requests added 12 minutes of work. |
+| Where did the time go? | **Focus log** lists recorded work segments. **Timer activity** lists standalone countdowns separately. **Show more** loads the next 30 entries. |
+
+| Estimates and target details | Focus log and timer history |
+| --- | --- |
+| ![Two of eight completed subtasks went over plan. Net difference was six minutes](docs/screenshots/v2/report-details.png) | ![Aligned dates, times, names and statuses for work and timers](docs/screenshots/v2/report-activity.png) |
 
 <details>
 <summary>How Productime counts time and completions</summary>
 
-Each session keeps the plan it started with, even if you later edit or delete the saved target.
-The report shows progress through the end of the selected period. It splits work across midnight
-by local day. The daily chart compares the plan with work on that day. Weekly and monthly charts
-place each planned batch on the day it began.
+**Progress** includes all work through the end of the period for targets with activity
+in that period. Editing a saved target leaves earlier plans intact. Weeks run Monday
+through Sunday. Months follow the local calendar.
 
-The on-time rate uses completed subtasks with enough history to measure extensions.
-Older logs without a plan still contribute recorded focus and completions.
-Use **Focus by hour** in the daily report to find your busiest hours. Export CSV or JSON
-for analysis. Use **Save Backup** to make a restorable copy of the app's data.
+**Focus time** counts work in the selected period. Pauses, breaks, waiting for confirmation
+and standalone timers are separate. A 25-minute subtask that took 20 minutes yesterday
+and 10 today contributes **10 minutes today**. If you finished it today, Estimation review
+compares **30 minutes total** with the **25-minute plan**, a difference of **+5 minutes**.
+The daily chart shows full target plans alongside that day's focus. Weekly and monthly
+charts place a batch's plan on its start date and split work across the days it occurred.
+Explore the bars with the arrow keys or open **Focus by hour** on a day.
+
+**On time** means you checked off a subtask without requesting extra focus time, even on
+an earlier day. Only subtasks finished in the period with complete history qualify.
+A request counts even if you immediately stop. Extending a break has no effect.
+Older entries without a plan still contribute recorded focus. Partial history stays
+out of the timing and estimation reviews.
+
+Productime shows numbers alone for one or two eligible completions. Starting with three,
+it uses **Rarely on time** below 50%, **Sometimes on time** from 50% to below 80% and
+**Often on time** from 80% up. These labels describe how often you needed an extension.
+The app cannot measure the quality of your work.
+
+CSV and JSON exports include the entire selected period, including rows you have yet
+to expand. **Save Backup** creates a restorable copy of the app's data.
+
+</details>
+
+<details>
+<summary>Research behind the design</summary>
+
+[Harkin and colleagues (2016)](https://eprints.whiterose.ac.uk/id/eprint/87431/) found
+that monitoring progress helped people reach goals across 138 studies. That motivated
+showing both finished and remaining work. [Roy and colleagues (2008)](https://pubmed.ncbi.nlm.nih.gov/18808280/)
+found that feedback on actual durations can improve estimates for similar tasks.
+The review keeps each estimate next to the recorded time.
+
+When you extend a batch repeatedly, Pio suggests breaking it down.
+[Kruger and Evans (2004)](https://www.sciencedirect.com/science/article/pii/S002210310300177X)
+found that listing the parts of a complex task can reduce estimation bias.
+The sample minimum, thresholds and suggestion rules are Productime design choices.
+All calculations run locally.
 
 </details>
 
 ## Tour and shortcuts
 
-On the first launch of v2.0.1 choose **Show me around**. Follow the [highlighted buttons](docs/screenshots/v2/quick-tour.png)
+On first launch choose **Show me around**. Follow the [highlighted buttons](docs/screenshots/v2/quick-tour.png)
 through the five modes, theme, settings and background controls. Use **Back**, **Next** or the
 arrow keys. **Skip** and **Escape** leave your choices unchanged. **Get Started** applies them.
 Replay the tour from **Settings → About → Show Welcome Again**.
@@ -189,19 +232,55 @@ decorative animation and button sounds. Alerts and focus music keep their own se
 The stopwatch display refreshes ten times per second in this mode. You can also adjust
 **Motion**, **Welcome animation** and **Interaction sounds** individually.
 
-| Measured in v2.0.1 | Normal | Lightweight |
+| Measured in v2.0.2 | Normal | Lightweight |
 | --- | ---: | ---: |
-| Idle on Target | 94.7 MiB | 85.7 MiB |
-| Active focus session | 103.8 MiB | 89.6 MiB |
-| Focus with local WAV playback | 107.7 MiB | 96.4 MiB |
-| Idle after visiting all five modes | 118.2 MiB | 111.4 MiB |
+| Idle on Target | 96.6 MiB | 85.4 MiB |
+| Active focus session | 103.6 MiB | 89.4 MiB |
+| Focus with local WAV playback | 107.6 MiB | 96.3 MiB |
+| Idle after visiting all five modes | 116.8 MiB | 111.6 MiB |
 | CPU while idle on Target | 0.014% | 0.018% |
-| CPU with stopwatch visible | 5.26% | 1.23% |
+| CPU with stopwatch visible | 7.46% | 1.40% |
 
 These are process measurements on Fedora 45 with Python 3.15, headless Wayland, Cairo
 and silent GStreamer output. Each sample covers three seconds after the view settled.
 Memory is resident RAM (RSS). Hardware, codecs and display settings affect the results.
-The [measurement instructions](MEMORY.md#performance-checks) explain how to repeat the test.
+
+In a separate test with 100 target runs and 1,000 logs, the median monthly Report refresh
+in normal mode took **51.2 ms** on v2.0.2 and **283.4 ms** on v2.0.1. After 30 period
+switches the process used 98.8 MiB and 121.4 MiB respectively. This measures local data
+and widget updates. Display and animation time can vary.
+See the [test setup and results](MEMORY.md#performance-checks).
+
+## Screenshots
+
+The images use sample data. Select any image for a closer look.
+
+<details>
+<summary>First launch, planning and breaks</summary>
+
+| Guided tour | Target editor | Paused break |
+| --- | --- | --- |
+| ![The tour points to a navigation control](docs/screenshots/v2/quick-tour.png) | ![Subtask editor and timeline preview](docs/screenshots/v2/editor.png) | ![A paused break with neutral timeline colours](docs/screenshots/v2/paused-rest.png) |
+
+</details>
+
+<details>
+<summary>Alarm, Stopwatch and Timer</summary>
+
+| Alarm | Stopwatch | Timer |
+| --- | --- | --- |
+| ![Scheduled alarms](docs/screenshots/v2/alarm.png) | ![Stopwatch with recorded laps](docs/screenshots/v2/stopwatch.png) | ![Large countdown display](docs/screenshots/v2/timer-display.png) |
+
+</details>
+
+<details>
+<summary>Settings and history</summary>
+
+| Lightweight mode | Clear History |
+| --- | --- |
+| ![Appearance and sound preferences](docs/screenshots/v2/settings.png) | ![Preview before clearing activity](docs/screenshots/v2/history.png) |
+
+</details>
 
 ## Tech stack
 
@@ -238,8 +317,8 @@ and project notes if you opened this file from an installed package.
 
 | I want to… | Open |
 | --- | --- |
-| See a mode in use | [Alarm](docs/screenshots/v2/alarm.png) · [Stopwatch](docs/screenshots/v2/stopwatch.png) · [Timer](docs/screenshots/v2/timer-display.png) · [Paused break](docs/screenshots/v2/paused-rest.png) |
-| Follow the project from the first plan to v2.0.1 | [Project history](HISTORY.md) |
+| See a mode in use | [Screenshot gallery](#screenshots) · [Report examples](#read-the-report) |
+| Follow the project from the first plan to v2.0.2 | [Project history](HISTORY.md) |
 | Understand design decisions, test or build a package | [Maintainer notes](MEMORY.md) |
 | Inspect the icons and welcome scenes | [Pio artwork](docs/branding/README.md) |
 | Check public downloads and release notes | [GitHub Releases](https://github.com/HikariReiziq/Productime/releases) |

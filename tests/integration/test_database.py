@@ -5,6 +5,7 @@ from datetime import date, datetime
 import _bootstrap  # noqa: F401
 
 from productime.domain.models import Sound, TargetConfig
+from productime.domain.report_insights import ReportInsights
 from productime.domain.validation import ValidationError
 from support import EXAMPLE_1, EXAMPLE_2, TempData, alarm_draft, timer_draft
 
@@ -327,6 +328,61 @@ class PersistenceTests(DatabaseTestCase):
 
 
 class ReportAggregationTests(DatabaseTestCase):
+    def test_completed_estimate_uses_the_whole_batch_not_just_the_last_day(self):
+        target = self.repo.create_target(EXAMPLE_2)
+        run = self.repo.start_run(target, datetime(2026, 5, 31, 23, 40))
+        self.repo.save_activity(
+            run,
+            1,
+            {
+                ("2026-05-31", 23): (1200000, 0, 0, 0),
+                ("2026-06-01", 0): (300000, 300000, 1, 1),
+            },
+        )
+        self.repo.save_activity(run, 2, {("2026-07-01", 0): (60000, 0, 0, 1)})
+        for period in ("day", "week", "month"):
+            with self.subTest(period=period):
+                before = self.repo.report(period, date(2026, 5, 31))
+                self.assertEqual(before.focus_seconds, 1200)
+                self.assertEqual(ReportInsights(before).count, 0)
+                report = self.repo.report(period, date(2026, 6, 1))
+                info = ReportInsights(report)
+                self.assertEqual((report.focus_seconds, report.subtasks_done), (600, 1))
+                self.assertEqual((info.planned, info.actual, info.difference), (1500, 1800, 300))
+                self.assertEqual((info.on_time, info.count, info.over), (0, 1, 1))
+                self.assertEqual(sum(report.planned_buckets), 0)
+
+    def test_previous_request_is_remembered_without_attributing_it_to_today(self):
+        target = self.repo.create_target(EXAMPLE_2)
+        run = self.repo.start_run(target, datetime(2026, 11, 15, 23))
+        self.repo.save_activity(
+            run,
+            1,
+            {
+                ("2026-11-15", 23): (1500000, 0, 1, 0),
+                ("2026-11-16", 0): (0, 6000, 0, 1),
+            },
+        )
+        self.repo.save_activity(run, 2, {("2026-11-16", 1): (1500000, 2000, 1, 1)})
+        report = self.repo.report("day", date(2026, 11, 16))
+        self.assertEqual((report.extensions, report.extra_seconds, report.on_time_percent), (1, 8, 0))
+        self.assertIsNone(report.average_extension_seconds)
+        self.assertEqual(self.repo.report("month", date(2026, 11, 16)).average_extension_seconds, 4)
+
+    def test_many_runs_share_three_report_queries(self):
+        target = self.repo.create_target(EXAMPLE_2)
+        for _ in range(100):
+            run = self.repo.start_run(target, datetime(2026, 11, 16, 8))
+            self.repo.save_activity(run, 1, {("2026-11-16", 8): (60000, 0, 0, 1)})
+        statements = []
+        self.repo.conn.set_trace_callback(statements.append)
+        try:
+            info = ReportInsights(self.repo.report("month", date(2026, 11, 16)))
+        finally:
+            self.repo.conn.set_trace_callback(None)
+        self.assertEqual((info.count, info.on_time, info.open_count), (100, 100, 700))
+        self.assertEqual(len(statements), 3)
+
     def test_day_report_counts_completed_subtasks_and_sums_time_per_hour(self):
         target = self.repo.create_target(EXAMPLE_1)
         self.log(datetime(2026, 11, 16, 9, 10), 3000, title="Membuat PRD", target_id=target.id)

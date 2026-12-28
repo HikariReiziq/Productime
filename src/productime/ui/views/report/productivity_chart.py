@@ -4,7 +4,7 @@ from collections.abc import Callable, Sequence
 
 from gi.repository import Gdk, Gtk, Pango, PangoCairo
 
-from ....domain.formatters import format_duration
+from ....domain.formatters import report_duration
 from ...motion import Transition
 from ...widgets.progress_ring import ThemedArea
 
@@ -40,7 +40,7 @@ class ProductivityChart(ThemedArea):
         self._on_focus = on_focus
         self.focus_index: int | None = None
         self._left: float = PAD_LEFT
-        self.set_content_height(320)
+        self.set_content_height(230)
         self.set_hexpand(True)
         self.set_focusable(True)
         self.update_property([Gtk.AccessibleProperty.LABEL], ["Productivity chart"])
@@ -72,13 +72,10 @@ class ProductivityChart(ThemedArea):
     def describe(self, index: int) -> str:
         if self._plans:
             plan, actual = self._plans[index], self._values[index]
-            diff = actual - plan
-            sign = "+" if diff > 0 else "-" if diff < 0 else ""
             return (
-                f"{self._labels[index]} · Planned {format_duration(plan)} · Actual {format_duration(actual)}"
-                f" · Difference {sign}{format_duration(abs(diff))}"
+                f"{self._labels[index]} · Planned {report_duration(plan)} · Actual {report_duration(actual)}"
             )
-        return f"{self._labels[index]}: {format_duration(self._values[index])}"
+        return f"{self._labels[index]}: {report_duration(self._values[index])}"
 
     def index_at(self, x: float) -> int | None:
         count = len(self._values)
@@ -151,7 +148,7 @@ class ProductivityChart(ThemedArea):
         if count == 0:
             return
         top = scale_top(max(max(self._values), max(self._plans, default=0)))
-        axis = [format_duration(top * line // GRID_LINES) for line in range(GRID_LINES + 1)]
+        axis = [report_duration(top * line // GRID_LINES) for line in range(GRID_LINES + 1)]
         left = self._left = plot_left([self._label_width(text) for text in axis])
         plot_width = width - left - PAD_RIGHT
         plot_height = height - PAD_TOP - PAD_BOTTOM

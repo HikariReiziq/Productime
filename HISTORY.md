@@ -4,7 +4,7 @@
 
 This chronology follows the Git commits and the intermediate builds used during development.
 The version numbers below describe the code at each milestone. **v2.0.0** is the latest
-published release at the time of this update. **v2.0.1** is available on `main`.
+published release at the time of this update. **v2.0.2** is available on `main`.
 
 ## 16 November 2026 · From the first plan to 1.0.0
 
@@ -108,8 +108,32 @@ passed the application and packaging jobs. The local desktop update preserved th
 
 ### Documentation cleanup
 
-The checkout now keeps one 23-second demo, 13 current screenshots and the Pio artwork.
+This cleanup kept one 23-second demo, 13 screenshots and the Pio artwork.
 The old gallery, redundant screenshots, duplicate GIF and separate welcome recordings remain
 in Git history. The [artwork guide](docs/branding/README.md) links the three recordings at
 v2.0.0. The [maintainer notes](MEMORY.md) explain why documentation size, installer size and
 process memory are different measurements.
+
+## 28 December 2026 · 2.0.2 on main
+
+The [Report](README.md#read-the-report) separates progress from timing. Finishing two
+of ten subtasks on time still leaves eight open. Day, Week and Month show both counts,
+one suggestion and the subtasks behind it under **View evidence**. Frequency labels
+start at three eligible completions. A request for extra focus time counts even when
+it happened on an earlier day. Pauses and breaks leave that result unchanged.
+
+Estimation review compares the original estimate with all the focus recorded for a
+completed subtask. The breakdown also shows how much of that work fell in the selected
+period. Incomplete histories stay out of the comparison. The new layout keeps target
+details, focus segments and standalone timers separate. The guide now includes 15
+screenshots and a revised Report segment in the 23-second demo.
+
+Long lists load 30 entries at a time and reuse log rows when the period changes.
+CSV and JSON exports still include the full period. With 1,000 log entries, median
+monthly refresh time fell from 283.4 to 51.2 ms in the local normal-mode test.
+After 30 switches, process memory measured 98.8 MiB, down from 121.4 MiB.
+The [maintainer notes](MEMORY.md) describe how to repeat the measurements.
+
+Two local runs each passed **484 tests** (148 unit, 180 integration and 156 GTK).
+The second used a clean extraction of the Fedora source archive. Updating the desktop
+launcher preserved the previous installation and the user database.

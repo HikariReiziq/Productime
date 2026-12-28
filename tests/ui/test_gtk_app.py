@@ -515,6 +515,41 @@ class CompactLayoutTests(GtkAppTestCase):
     def minimum_width(self) -> int:
         return self.window.get_content().measure(Gtk.Orientation.HORIZONTAL, -1)[0]
 
+    def test_report_keeps_durations_and_statuses_readable_at_narrow_width(self):
+        target = self.repo.create_target(short_target(subtask_titles=("W" * 100, "Review")))
+        run = self.repo.start_run(target, self.clock.now())
+        self.repo.save_activity(run, 1, {("2026-11-16", 8): (60000, 6000, 2, 1)})
+        now = self.clock.now()
+        self.repo.add_focus_log(
+            source_type="timer",
+            title="Stretch",
+            tag_label="",
+            started_at=now,
+            ended_at=now,
+            duration_seconds=66,
+            subtask_completed=False,
+        )
+        report = self.go("report")
+        self.click(report.evidence_button)
+        report.estimate_details.set_expanded(True)
+        detail = report.breakdown.get_last_child()
+        detail.set_expanded(True)
+        report.timers.set_expanded(True)
+        pump(0.2)
+        self.assertLessEqual(self.minimum_width(), 420)
+        self.assertIn("2 times", report.advice.get_text())
+        self.assertEqual(report.duration_value.get_text(), "1m 6s")
+        self.assertEqual(report.analysis.difference, 6)
+        self.assertEqual(report.on_time.get_text(), "0%")
+        timer = report.timers.get_child().get_first_child()
+        duration = timer.get_last_child().get_prev_sibling()
+        self.assertEqual(duration.get_text(), "1m 6s")
+        self.assertEqual(duration.get_layout().get_line_count(), 1)
+        status = detail.get_child().get_first_child().get_next_sibling().get_last_child().get_last_child()
+        self.assertEqual(status.get_text(), "2 extensions")
+        self.assertFalse(status.get_layout().is_ellipsized())
+        self.assertGreaterEqual(status.get_width(), status.get_layout().get_pixel_size()[0])
+
     def test_tour_follows_the_compact_navigation_and_tools_without_loading_views(self):
         window = self.window
         window.open_welcome()
@@ -2444,6 +2479,77 @@ class ReportAndBackupTests(GtkAppTestCase):
         self.assertEqual(report.period_label.get_text(), "November 2026")
         self.assertEqual(report.duration_value.get_text(), "1m")
         self.assertEqual(report.report.timer_seconds, 90)
+
+    def test_paged_history_exports_all_rows_and_releases_timer_details(self):
+        now = self.clock.now()
+        for source in ("timer", "target_batch"):
+            for i in range(31):
+                self.repo.add_focus_log(
+                    source_type=source,
+                    title=f"Step {i}",
+                    tag_label="Study",
+                    started_at=now,
+                    ended_at=now,
+                    duration_seconds=66,
+                    subtask_completed=False,
+                )
+        report = self.go("report")
+        self.assertEqual(len(report.log_table()), 30)
+        self.assertIsNone(report.timers.get_child())
+        report.export_to("json", self.tmp / "history.json")
+        report.export_to("csv", self.tmp / "history.csv")
+        self.assertEqual(len(json.loads((self.tmp / "history.json").read_text())["logs"]), 62)
+        with (self.tmp / "history.csv").open(newline="") as exported:
+            self.assertEqual(len(list(csv.reader(exported))), 63)
+        self.click(report.log_rows.get_last_child())
+        self.assertEqual(len(report.log_table()), 31)
+        self.assertEqual(report.log_table()[-1][1], "Step 0")
+        first = report.log_rows.get_first_child()
+        self.repo.add_focus_log(
+            source_type="target_batch",
+            title="Next",
+            tag_label="Study",
+            started_at=now,
+            ended_at=now,
+            duration_seconds=10,
+            subtask_completed=True,
+        )
+        report.on_scheduler_changed()
+        self.assertIs(first, report.log_rows.get_first_child())
+        self.assertEqual(len(report.log_table()), 31)
+        self.assertEqual(report.log_table()[0][1:], ("Next", "Deleted target", "10s", "Completed"))
+        self.assertTrue(first.status.has_css_class("success"))
+        self.assertFalse(first.status.has_css_class("paused"))
+        self.click(report.log_rows.get_last_child())
+        self.assertEqual(len(report.log_table()), 32)
+        report.timers.set_expanded(True)
+        pump(0.1)
+        self.click(report.timers.get_child().get_last_child())
+        self.assertIsInstance(report.timers.get_child().get_last_child(), Gtk.Box)
+        report.timers.set_expanded(False)
+        self.assertIsNone(report.timers.get_child())
+
+    def test_evidence_and_estimates_reset_when_period_changes(self):
+        self.complete_one_subtask()
+        report = self.go("report")
+        self.assertIn("1 of 2", report.context.get_text())
+        self.assertIn("1 of 1", report.notes[3].get_text())
+        self.assertNotIn("Often", report.headline.get_text())
+        self.click(report.evidence_button)
+        self.assertTrue(report.evidence.get_mapped())
+        self.assertEqual(report.analysis.evidence[0][1].title, "Second step")
+        report.estimate_details.set_expanded(True)
+        self.assertIsNotNone(report.estimate_details.get_child())
+        with mock.patch.object(self.repo, "report", wraps=self.repo.report) as calls:
+            report.on_shown()
+            report.tick()
+            calls.assert_not_called()
+        self.click(report.previous_button)
+        pump(0.2)
+        self.assertFalse(report.evidence.get_visible())
+        self.assertFalse(report.overview.get_visible())
+        self.assertIsNone(report.estimate_details.get_child())
+        self.assertEqual(report.log_table(), [])
 
     def test_report_shows_database_totals_chart_and_log(self):
         self.complete_one_subtask()

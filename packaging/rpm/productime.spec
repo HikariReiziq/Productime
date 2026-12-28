@@ -1,7 +1,7 @@
 %global app_id org.productime.Productime
 
 Name:           productime
-Version:        %{?version_override}%{!?version_override:2.0.1}
+Version:        %{?version_override}%{!?version_override:2.0.2}
 Release:        1%{?dist}
 Summary:        Focus timer, alarm, stopwatch, and productivity report for GNOME
 

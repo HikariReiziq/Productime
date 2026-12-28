@@ -194,8 +194,15 @@ class BatchResult:
     extensions: int = 0
     completed: bool = False
     completed_in_period: bool = False
-    extended_before_end: bool = False
     partial: bool = False
+    total_ms: int = 0
+    total_extensions: int = 0
+
+    @property
+    def on_time(self) -> bool | None:
+        if self.partial or not self.completed_in_period:
+            return None
+        return self.total_extensions == 0
 
     @property
     def seconds(self):
@@ -271,11 +278,23 @@ class ReportSummary:
 
     @property
     def extended_batches(self):
-        return sum(b.extensions > 0 or b.extra_seconds > 0 for b in self.batches)
+        return sum(b.extensions > 0 or b.extra_ms > 0 for b in self.batches)
+
+    @property
+    def average_extension_seconds(self):
+        # Across midnight, time used today can belong to a request made yesterday.
+        batches = self.batches
+        requests = sum(b.extensions for b in batches)
+        if not requests or any(
+            (b.partial and (b.extra_ms or b.extensions)) or (b.extra_ms and b.total_extensions > b.extensions)
+            for b in batches
+        ):
+            return None
+        return round(sum(b.extra_ms for b in batches) / (1000 * requests))
 
     @property
     def on_time_percent(self):
-        finished = [b for b in self.batches if b.completed_in_period and not b.partial]
+        finished = [b.on_time for b in self.batches if b.on_time is not None]
         if not finished:
             return None
-        return round(100 * sum(not b.extended_before_end for b in finished) / len(finished), 1)
+        return round(100 * sum(finished) / len(finished), 1)

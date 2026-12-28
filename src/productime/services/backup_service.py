@@ -10,7 +10,7 @@ from pathlib import Path
 
 from ..db.repositories import Repository
 from ..domain import validation
-from ..domain.formatters import format_duration
+from ..domain.formatters import report_duration
 from ..domain.models import ReportSummary
 from ..domain.validation import BACKUP_FORMAT, BACKUP_VERSION, ValidationError
 
@@ -181,9 +181,7 @@ def report_to_csv(report: ReportSummary) -> str:
                 batch.seconds,
                 batch.extra_seconds,
                 batch.extensions,
-                ("no" if batch.extended_before_end else "yes")
-                if batch.completed_in_period and not batch.partial
-                else "",
+                ("yes" if batch.on_time else "no") if batch.on_time is not None else "",
             )
         writer.writerow([csv_cell(cell) for cell in (*fields, *details, *totals)])
 
@@ -200,7 +198,7 @@ def report_to_csv(report: ReportSummary) -> str:
                 log.title,
                 log.tag_label,
                 log.duration_seconds,
-                format_duration(log.duration_seconds),
+                report_duration(log.duration_seconds),
                 "yes" if log.subtask_completed else "no",
                 log.run_id or "",
             ),
@@ -240,9 +238,7 @@ def _metrics(report: ReportSummary) -> dict:
         "extensions": report.extensions,
         "extra_seconds": report.extra_seconds,
         "extended_batches": report.extended_batches,
-        "average_extension_seconds": round(report.extra_seconds / report.extensions)
-        if report.extensions
-        else None,
+        "average_extension_seconds": report.average_extension_seconds,
     }
 
 

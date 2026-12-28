@@ -1,6 +1,6 @@
 [project]
 name = "productime"
-version = "2.0.1"
+version = "2.0.2"
 description = "Lightweight native Fedora Linux focus timer, alarm, stopwatch, and productivity report."
 readme = "README.md"
 license = "MIT"

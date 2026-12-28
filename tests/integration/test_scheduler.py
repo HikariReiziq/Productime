@@ -207,8 +207,10 @@ class TargetSessionTests(SchedulerTestCase):
 
         self.scheduler.complete_subtask()
         self.assertTrue(self.scheduler.session.state.in_final_rest)
+        self.assertEqual((self.report().subtasks_done, self.report().targets_done), (2, 0))
         self.scheduler.finish_target()
 
+        self.assertEqual(self.report().targets_done, 1)
         self.assertIsNone(self.scheduler.session)
         self.assertEqual(self.repo.get_target(target.id).status, "completed")
         self.assertEqual(self.report().task_completed, 2)

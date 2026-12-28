@@ -11,7 +11,7 @@ screen, the reasons for them and the tests that catch regressions. Record dated 
 - Productime is an offline-first Fedora Workstation app for GNOME. The UI is in English.
   The desktop ID is `org.productime.Productime`. It identifies the launcher, D-Bus service,
   notifications and search provider.
-- At this checkpoint, `main` is **2.0.1** and the published download is **v2.0.0**.
+- At this checkpoint, `main` is **2.0.2** and the published download is **v2.0.0**.
   A push to `main` runs CI. Publishing a release is a separate step.
 - The app needs no account or hosted service. Google sign-in, sync and a Windows port were
   discussed but remain outside the current implementation. There is no Android APK build.
@@ -27,6 +27,7 @@ screen, the reasons for them and the tests that catch regressions. Record dated 
 | Clock jumps, suspend, timers and alarms | [Clock](src/productime/services/clock.py), [scheduler](src/productime/services/scheduler_service.py) | [Scheduler tests](tests/integration/test_scheduler.py) |
 | Music, previews, loops and button sounds | [Audio service](src/productime/services/audio_service.py) | [Playback](tests/integration/test_audio_playback.py) and [import](tests/integration/test_audio_security.py) |
 | Schema, plans and report totals | [Migrations](src/productime/db/migrations.py), [repositories](src/productime/db/repositories.py), [history](src/productime/db/history.py) | [Database](tests/integration/test_database.py) and [history deletion](tests/integration/test_clear_history.py) |
+| Timing labels, suggestions and evidence | [ReportInsights](src/productime/domain/report_insights.py), [Report UI](src/productime/ui/views/report/report_view.py) | [Insight tests](tests/unit/test_report_insights.py) and [GTK](tests/ui/test_gtk_app.py) |
 | Restore or export | [Validation](src/productime/domain/validation.py), [backup service](src/productime/services/backup_service.py) | [Backup tests](tests/integration/test_backup_service.py) |
 | Navigation, Pio, tour or batch dialog | [Main window](src/productime/ui/main_window.py), [tour](src/productime/ui/welcome_dialog.py), [batch dialog](src/productime/ui/views/target/subtask_gate_dialog.py), [artwork](docs/branding/README.md) | [GTK tests](tests/ui/test_gtk_app.py), [contrast](tests/unit/test_contrast.py) and [icons](tests/unit/test_icons.py) |
 
@@ -64,6 +65,38 @@ flowchart TD
 - In the UI, active work is blue and active rest is green. Completed rows have a green check.
   Future rows and the editor preview stay grey. During pause the ring, timeline, status,
   header and target card agree. The internal `today` key still opens **Target**.
+
+## Report rules
+
+- Count each run separately. A saved preset can have several runs with identical batch
+  titles and IDs. The run ID and batch identify the original plan. Report reads the logs,
+  relevant plans and hourly activity in three queries. Expanding rows needs no SQL.
+- Progress is cumulative through the selected period end for runs with activity in that period.
+  A final break can leave all subtasks checked off while the target still awaits confirmation.
+  Focus and extra time use the period's local hours. The chart assigns a planned batch to its
+  first recorded hour. Avoid subtracting full plans from a single day's work.
+- Only complete histories with a check-off in the period enter the timing and estimation
+  reviews. A focus extension requested at any point through that check-off counts even
+  when its extra time used is zero. Rest extensions have no effect. Omit the average when
+  extra time could belong to an earlier request. Compare the sum of original estimates
+  with full recorded focus for those same subtasks. Keep the count of overruns visible
+  because positive and negative differences can cancel.
+- Compare counts before rounding. Use no frequency label below three eligible completions.
+  Below 50% is rarely, 50% to under 80% sometimes, and at least 80% often. These are
+  product rules. The [user guide](README.md#read-the-report) links the underlying research.
+- Give one suggestion. Prefer a batch extended at least twice in the period, resolving
+  ties by time used and then original run and batch order. Next consider a majority of
+  extensions among at least three eligible results, then open work, then final rest or
+  planning similar work. Keep the supporting rows tied to that choice.
+- Preserve separate units for period time and cumulative time. Keep seconds in displayed
+  durations. A [community report on rounding](https://github.com/super-productivity/super-productivity/issues/9190)
+  illustrates why hidden seconds can make a correct difference look wrong.
+  [Super Productivity](https://super-productivity.com/docs/explanation/how-time-is-logged/)
+  and [Toggl Track](https://support.toggl.com/en-us/article/summary-report-1emjk2m/) informed
+  the split between the period summary and expandable details.
+- Build 30 rows at a time. Reuse visible focus log widgets when switching periods and
+  preserve the loaded focus page during checkpoints. Export the complete report from the
+  model. The UI page size must never limit CSV or JSON.
 
 ## Clocks and recovery
 
@@ -131,6 +164,8 @@ scripts/run-ui-tests.sh -- python3 tests/ui/measure.py
 scripts/run-ui-tests.sh -- python3 tests/ui/measure.py --lightweight
 scripts/run-ui-tests.sh -- python3 tests/ui/measure.py --cycles
 scripts/run-ui-tests.sh -- python3 tests/ui/measure.py --lightweight --cycles
+scripts/run-ui-tests.sh -- python3 tests/ui/measure_report.py
+scripts/run-ui-tests.sh -- python3 tests/ui/measure_report.py --lightweight
 ```
 
 The first pair samples separate processes with a disposable profile and silent audio.
@@ -138,6 +173,22 @@ The second pair exercises 30 window close and reopen cycles each. The tour and b
 lifetime tests in the GTK suite cover a different case, releasing widgets after dismissal.
 Compare measurements on the same host and renderer. Keep observed values separate from
 performance guarantees.
+
+The final pair seeds 100 runs across ten days, with 600 focus entries and 400 timers.
+It switches periods 30 times and expands a target and the timer list after each month.
+Timings cover the period change through processing pending GTK events. The display can
+paint additional frames afterward. For a comparison use the same script in both checkouts.
+
+| Fedora 45, Python 3.15.2, headless Wayland | Day median | Week median | Month median | RSS after 30 switches | Idle CPU in Report |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 2.0.1 normal | 34.7 ms | 75.2 ms | 283.4 ms | 121.4 MiB | 0.049% |
+| 2.0.2 normal | 6.8 ms | 12.2 ms | 51.2 ms | 98.8 MiB | 0.040% |
+| 2.0.1 Lightweight | 39.1 ms | 76.7 ms | 299.7 ms | 118.8 MiB | 0.026% |
+| 2.0.2 Lightweight | 26.3 ms | 30.5 ms | 53.0 ms | 98.0 MiB | 0.038% |
+
+The real-process idle test checks initial startup against 100 MiB. After loading all
+modes, GTK and audio libraries can remain resident. See the separate measurements in
+[Lightweight mode](README.md#lightweight-mode).
 
 ## Packaging and repository size
 

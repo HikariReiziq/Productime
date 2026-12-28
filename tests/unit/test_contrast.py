@@ -25,6 +25,7 @@ TEXT_PAIRS = [
     ("on_success", "success"),
     ("on_duration_badge", "duration_badge"),
     ("success_text", "success_bg"),
+    ("extended_text", "extended_bg"),
     ("rest_text", "rest_bg"),
     ("alert_text", "alert_bg"),
     ("violet_text", "violet_bg"),

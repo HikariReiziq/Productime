@@ -62,7 +62,7 @@ def summarize(conn, period, start, end, labels, logs):
             ],
         )
 
-    # Earlier rows contribute to progress at period end, never to this period's duration.
+    # Compare estimates with lifetime work through the cutoff, even for overnight batches.
     seen = set()
     for row in conn.execute(
         """SELECT * FROM run_hours WHERE run_id IN
@@ -73,13 +73,14 @@ def summarize(conn, period, start, end, labels, logs):
         key = (row["run_id"], row["batch_index"])
         batch = runs[key[0]].batches[key[1] - 1]
         batch.completed |= bool(row["completed"])
-        batch.extended_before_end |= bool(row["extensions"])
+        actual = row["work_ms"] + row["extra_ms"]
+        batch.total_ms += actual
+        batch.total_extensions += row["extensions"]
         if row["day"] >= first:
             slot = index(row["day"], row["hour"])
             # Count each planned work block once, on the day it was started.
             if key not in seen:
                 planned[slot] += batch.planned_seconds
-            actual = row["work_ms"] + row["extra_ms"]
             buckets[slot] += actual
             batch.actual_ms += actual
             batch.extra_ms += row["extra_ms"]

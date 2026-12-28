@@ -26,6 +26,8 @@
 @define-color on_success #070417;
 @define-color success_bg #14302A;
 @define-color success_text #4ADE9F;
+@define-color extended_bg #442D1B;
+@define-color extended_text #FFBE7D;
 @define-color rest #41D8B5;
 @define-color rest_bg #133D39;
 @define-color rest_text #70E6CC;

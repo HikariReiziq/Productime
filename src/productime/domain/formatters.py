@@ -47,6 +47,12 @@ def format_duration(total_seconds: int) -> str:
     return format_hm(seconds // 60)
 
 
+def report_duration(seconds: int) -> str:
+    """Keep the seconds visible when comparing a plan with the actual time."""
+    value = format_duration(seconds)
+    return f"{value} {seconds % 60}s" if seconds >= 60 and seconds % 60 else value
+
+
 def format_stopwatch(elapsed_ms: int) -> str:
     centis = max(0, int(elapsed_ms)) // 10
     seconds, cc = divmod(centis, 100)

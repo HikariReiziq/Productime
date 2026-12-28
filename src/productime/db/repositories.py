@@ -464,6 +464,7 @@ class Repository:
         self.conn.execute(
             "UPDATE target_runs SET finished_at=? WHERE id=?", (now.strftime(LOG_TIMESTAMP_FORMAT), run_id)
         )
+        self.report_revision += 1
 
     def add_focus_log(
         self,

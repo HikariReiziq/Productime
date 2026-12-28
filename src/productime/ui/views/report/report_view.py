@@ -2,18 +2,19 @@
 
 from collections import Counter
 from datetime import date, timedelta
+from functools import partial
 from pathlib import Path
 
 from gi.repository import Gtk
 
-from ....domain.formatters import format_duration
-from ....domain.models import FocusLog, ReportSummary
+from ....domain.formatters import report_duration
+from ....domain.models import ReportSummary
+from ....domain.report_insights import ReportInsights
 from ....services import backup_service
 from ....services.backup_service import BackupError
-from ...motion import Transition
+from ...motion import PioBadge, Transition
 from ...widgets.controls import (
     ChoiceGroup,
-    chip,
     clear_box,
     hbox,
     icon_button,
@@ -24,6 +25,17 @@ from ...widgets.controls import (
 )
 from ...widgets.state_panels import StatePanel, ViewStates
 from .productivity_chart import ProductivityChart
+from .rows import (
+    LogRow,
+    append_page,
+    batch_row,
+    difference,
+    display_logs,
+    evidence_row,
+    metric,
+    row,
+    status_chip,
+)
 
 EMPTY_TEXT = {
     "day": "No focus sessions on this day",
@@ -72,30 +84,45 @@ class ReportView(Gtk.Box):
             spread=True,
         )
 
-        self.task_value = text_label("0", "kpi-value", "numeric")
-        self.duration_value = text_label("0m", "kpi-value", "numeric")
-        self.targets_value = text_label("", "kpi-value", "numeric")
-        self.on_time = text_label("", "kpi-value", "numeric")
+        self.headline = text_label("", "report-headline", wrap=True)
+        self.context = text_label("", "secondary", wrap=True)
+        self.advice = text_label("", "body-strong", wrap=True)
+        copy = vbox(5, self.headline, self.context, self.advice)
+        copy.set_hexpand(True)
+        self.evidence_button = Gtk.ToggleButton(label="View evidence", valign=Gtk.Align.CENTER)
+        self.evidence_button.add_css_class("secondary")
+        self.evidence_button.connect("toggled", self._show_evidence)
+        self.evidence = vbox(6)
+        self.overview_head = hbox(16, hbox(14, PioBadge("batch", 72), copy), self.evidence_button)
+        self.overview = vbox(12, self.overview_head, self.evidence)
+        self.overview.add_css_class("card")
+        self.overview.add_css_class("report-overview")
+
+        self.task_value = text_label("0", "kpi-value", "numeric", wrap=True)
+        self.duration_value = text_label("0m", "kpi-value", "numeric", wrap=True)
+        self.targets_value = text_label("", "kpi-value", "numeric", wrap=True)
+        self.on_time = text_label("", "kpi-value", "numeric", wrap=True)
         self.task_badge = self._badge("object-select-symbolic", "success")
         self.duration_badge = self._badge("productime-stopwatch-symbolic", "duration")
-        self.progress_row = Gtk.Box(spacing=12, homogeneous=True)
-        self.time_row = Gtk.Box(spacing=12, homogeneous=True)
-        self.progress_row.append(
+        self.notes = [text_label("", "small", "secondary", wrap=True) for _ in range(4)]
+        self.kpis = self._four_columns(
             self._kpi_card(
-                "Targets completed", self.targets_value, self._badge("productime-today-symbolic", "success")
-            )
-        )
-        self.progress_row.append(self._kpi_card("Subtasks completed", self.task_value, self.task_badge))
-        self.time_row.append(self._kpi_card("Focus time", self.duration_value, self.duration_badge))
-        self.time_row.append(
+                "Targets completed",
+                self.targets_value,
+                self._badge("productime-today-symbolic", "focus"),
+                self.notes[0],
+            ),
+            self._kpi_card("Subtasks completed", self.task_value, self.task_badge, self.notes[1]),
+            self._kpi_card("Focus time", self.duration_value, self.duration_badge, self.notes[2]),
             self._kpi_card(
-                "On-time completion", self.on_time, self._badge("object-select-symbolic", "success")
-            )
+                "On-time completion",
+                self.on_time,
+                self._badge("productime-timer-symbolic", "focus"),
+                self.notes[3],
+            ),
         )
-        self.context = text_label("", "secondary", wrap=True)
-        kpis = vbox(12, self.progress_row, self.time_row, self.context)
 
-        self.chart_title = text_label("", "section-title")
+        self.chart_title = text_label("", "section-title", wrap=True)
         self.chart_focus_label = text_label("", "secondary", "numeric", wrap=True)
         self.chart = ProductivityChart(window.app.theme, on_focus=self._on_chart_focus)
         self.legend = text_label("", "secondary", wrap=True)
@@ -106,13 +133,19 @@ class ReportView(Gtk.Box):
         self.hours = Gtk.Expander(label="Focus by hour")
         self.hours.set_child(vbox(6, self.hour_chart, self.hour_info))
         self.chart_card.append(self.hours)
+        self.estimates = vbox(12)
+        self.estimates.add_css_class("card")
+        self.estimate_details = Gtk.Expander()
+        self.estimate_details.connect("notify::expanded", self._show_estimates)
         self.insights = vbox(10)
+        self.extra_grid = None
         self.insights.add_css_class("card")
         self._open_runs = set()
         self.breakdown = vbox(12)
         self.breakdown.add_css_class("card")
         self.timers = Gtk.Expander()
         self.timers.add_css_class("card")
+        self.timers.connect("notify::expanded", self._show_timers)
 
         self.log_rows = vbox(0)
         log_header = hbox(12, text_label("Focus log", "section-title"))
@@ -120,7 +153,9 @@ class ReportView(Gtk.Box):
         log_card.add_css_class("card")
 
         self.log_card = log_card
-        self.data_box = vbox(18, self.chart_card, self.insights, self.breakdown, log_card, self.timers)
+        self.data_box = vbox(
+            18, self.chart_card, self.estimates, self.insights, self.breakdown, log_card, self.timers
+        )
         self.empty_panel = StatePanel(
             EMPTY_TEXT["day"],
             "Subtasks you check off and timers you finish are recorded here automatically.",
@@ -135,7 +170,9 @@ class ReportView(Gtk.Box):
         self.detail.add_named(self.data_box, "data")
         self.detail.add_named(self.empty_panel, "empty")
 
-        self.states = ViewStates(vbox(18, kpis, self.detail), noun="report", on_retry=self.reload)
+        self.states = ViewStates(
+            vbox(16, self.overview, self.kpis, self.detail), noun="report", on_retry=self.reload
+        )
         self.append(header)
         self.append(navigation)
         self.append(self.states)
@@ -157,16 +194,25 @@ class ReportView(Gtk.Box):
         return badge
 
     @staticmethod
-    def _kpi_card(title: str, value: Gtk.Label, badge: Gtk.Box) -> Gtk.Box:
-        texts = vbox(4, text_label(title, "secondary", wrap=True), value)
-        texts.set_hexpand(True)
-        card = hbox(12, badge, texts)
+    def _kpi_card(title, value, badge, note):
+        card = vbox(4, hbox(8, badge, text_label(title, "secondary", wrap=True)), value, note)
         card.add_css_class("card")
         card.add_css_class("kpi-card")
         return card
 
+    def _four_columns(self, first, second, third, fourth):
+        left, right = hbox(12, first, second), hbox(12, third, fourth)
+        grid = hbox(12, left, right)
+        for group in (left, right, grid):
+            group.set_homogeneous(True)
+        grid.set_orientation(Gtk.Orientation.VERTICAL if self.window.compact else Gtk.Orientation.HORIZONTAL)
+        return grid
+
     def on_shown(self) -> None:
-        self.reload()
+        if self._revision != self.repo.report_revision or self.states.state != "content":
+            self.reload()
+        else:
+            self.next_button.set_sensitive(self._period_end(self.anchor) < self._period_end(self._today()))
 
     def reload(self) -> None:
         self.states.load(self._fetch, self._render)
@@ -179,13 +225,17 @@ class ReportView(Gtk.Box):
         self.on_scheduler_changed()
 
     def set_compact(self, compact: bool) -> None:
-        for row in (self.progress_row, self.time_row):
-            row.set_orientation(Gtk.Orientation.VERTICAL if compact else Gtk.Orientation.HORIZONTAL)
+        for group in (self.kpis, self.overview_head, self.extra_grid):
+            if group:
+                group.set_orientation(Gtk.Orientation.VERTICAL if compact else Gtk.Orientation.HORIZONTAL)
+        self.evidence_button.set_halign(Gtk.Align.START if compact else Gtk.Align.CENTER)
 
     def _today(self) -> date:
         return self.window.app.clock.now().date()
 
     def set_period(self, period: str) -> None:
+        if self.period == period:
+            return
         self.period = period
         self.reload()
 
@@ -238,29 +288,31 @@ class ReportView(Gtk.Box):
         self.task_value.set_text(
             f"{report.subtasks_done} / {report.subtasks_total}" if runs else str(report.task_completed)
         )
-        self.duration_value.set_text(format_duration(report.focus_seconds))
-        rate = report.on_time_percent
-        self.on_time.set_text(f"{rate:g}%" if rate is not None else "N/A")
-        description = (
-            "Progress through the end of this period for targets you worked on. "
-            "On time means checked off without extra time."
+        self.duration_value.set_text(report_duration(report.focus_seconds))
+        self.analysis = ReportInsights(report)
+        if changed:
+            self.evidence_button.set_active(False)
+            self.estimate_details.set_expanded(False)
+            self.timers.set_expanded(False)
+            self._open_runs.clear()
+        self._overview(report, legacy)
+        self._render_runs(report)
+        self.log_card.set_visible(bool(focus))
+        display_logs(self.log_rows, focus, self.period, changed)
+        self.timer_logs = [log for log in report.logs if log.source_type == "timer"]
+        self.timers.set_visible(bool(self.timer_logs))
+        self.timers.set_label_widget(
+            vbox(
+                4,
+                text_label("Timer activity", "section-title"),
+                text_label(
+                    f"{len(self.timer_logs)} finished · {report_duration(report.timer_seconds)}",
+                    "secondary",
+                    wrap=True,
+                ),
+            )
         )
-        if runs:
-            description = (
-                f"{report.targets_done / len(runs):.0%} of targets and "
-                f"{report.subtasks_done / report.subtasks_total:.0%} of subtasks completed. " + description
-            )
-        if legacy:
-            completed = sum(log.subtask_completed for log in legacy)
-            description += (
-                f" Older logs contribute focus time and {completed} completions. Their plans are unavailable."
-            )
-        if any(b.partial for b in report.batches):
-            description += (
-                " Cleared history can leave gaps. Partial batches are excluded from the on-time rate."
-            )
-        self.context.set_text(description)
-        self.context.set_visible(bool(runs or legacy))
+        self._show_timers(self.timers)
         self.states.show_content()
         if changed:
             self.reveal.play(220, self._reveal_values)
@@ -274,7 +326,7 @@ class ReportView(Gtk.Box):
         labels = [f"{label}:00" for label in report.bucket_labels]
         if self.period == "day" and runs:
             self.chart_title.set_text("Planned and actual focus by target")
-            self.legend.set_text("Gray shows the plan. Blue shows focus that day. See targets below.")
+            self.legend.set_text("Gray shows the full target plan. Blue shows only focus on this day.")
             self.chart.set_data(
                 [f"{i}. {r.name}" for i, r in enumerate(runs, 1)],
                 [r.seconds for r in runs],
@@ -288,33 +340,101 @@ class ReportView(Gtk.Box):
         else:
             self.chart_title.set_text("Planned and actual focus by day" if runs else "Recorded focus by day")
             self.legend.set_text(
-                "Gray shows the plan for batches started that day. Blue shows actual focus."
+                "Gray counts each plan on the day the batch started. Blue shows focus on each day."
                 if runs
                 else "Older sessions are grouped by their end date."
             )
             self.chart.set_data(
                 report.bucket_labels, report.bucket_seconds, plans=report.planned_buckets if runs else ()
             )
-        self._render_runs(report)
-        self.log_card.set_visible(bool(focus))
-        self._render_logs(focus)
-        timers = [log for log in report.logs if log.source_type == "timer"]
-        self.timers.set_label(
-            f"Timer activity · {len(timers)} finished · {format_duration(report.timer_seconds)}"
+
+    def _overview(self, report, legacy):
+        info = self.analysis
+        rate = report.on_time_percent
+        self.on_time.set_text(f"{rate:g}%" if rate is not None else "N/A")
+        self.notes[0].set_text(
+            f"{len(report.runs) - report.targets_done} remaining" if report.runs else "No plans"
         )
-        self.timers.set_visible(bool(timers))
-        self.timers.set_child(
-            vbox(
-                8,
-                *(
-                    text_label(
-                        f"{log.ended_at[:16].replace('T', ' ')}   {log.title}   ·   "
-                        f"{format_duration(log.duration_seconds)}",
-                        wrap=True,
-                    )
-                    for log in timers
-                ),
+        self.notes[1].set_text(f"{info.open_count} open" if report.runs else "Recorded completions")
+        self.notes[2].set_text(f"Target focus this {self.period}")
+        self.notes[3].set_text(f"{info.on_time} of {info.count} on time" if info.count else info.rating)
+        self.overview.set_visible(bool(report.logs or report.runs))
+        self.evidence_button.set_visible(bool(report.runs))
+        self.headline.set_text(f"{self.period.title()} in review")
+        if report.runs:
+            noun = "subtask" if report.subtasks_total == 1 else "subtasks"
+            summary = (
+                f"{report.subtasks_done} of {report.subtasks_total} {noun} complete · {info.open_count} open"
             )
+            if info.unknown:
+                summary += f" · {info.unknown} unknown"
+            if info.count:
+                summary += f". {info.on_time} of {info.count} finished without extra time."
+            if info.rating and info.count:
+                self.headline.set_text(f"{self.period.title()} in review · {info.rating}")
+            self.advice.set_text(info.advice)
+        elif legacy:
+            summary = "These sessions have no saved plan. Only recorded time and check-offs are available."
+            self.advice.set_text("Start a new target to compare estimates with actual focus.")
+        else:
+            summary = "Only standalone timers finished in this period."
+            self.advice.set_text("Start a target to track progress on a plan.")
+        if report.runs and legacy:
+            summary += " Older sessions add focus time only."
+        if any(b.partial for b in report.batches):
+            summary += " Partial history is excluded from timing reviews."
+        self.context.set_text(summary)
+        self._show_evidence(self.evidence_button)
+
+    def _show_evidence(self, button):
+        clear_box(self.evidence)
+        self.evidence.set_visible(button.get_active())
+        button.set_label("Hide evidence" if button.get_active() else "View evidence")
+        if not button.get_active():
+            return
+        self.evidence.append(Gtk.Separator())
+        self.evidence.append(
+            text_label(
+                "Progress includes earlier work on these targets through the end of this period. "
+                "Timing uses only subtasks finished in this period with complete history. "
+                "Any focus extension counts, even on an earlier day. Pauses and breaks do not count.",
+                "secondary",
+                wrap=True,
+            )
+        )
+        self.evidence.append(
+            text_label(
+                "From 3 completions, under 50% is rarely on time, 50% to under 80% is sometimes, "
+                "and 80% or more is often.",
+                "secondary",
+                wrap=True,
+            )
+        )
+        if self.analysis.evidence:
+            self.evidence.append(text_label("Behind this suggestion", "card-title"))
+            append_page(self.evidence, self.analysis.evidence, evidence_row)
+
+    def _show_timers(self, item, *_):
+        if not item.get_expanded():
+            item.set_child(None)
+            return
+        rows = vbox(0)
+        append_page(rows, self.timer_logs, partial(LogRow, period=self.period))
+        item.set_child(rows)
+
+    def _show_estimates(self, item, *_):
+        if not item.get_expanded():
+            item.set_child(None)
+            return
+        rows = vbox(0)
+        append_page(rows, self.analysis.finished, evidence_row)
+        item.set_child(rows)
+
+    def _on_chart_focus(self, index):
+        self.chart_focus_label.set_text(
+            self.chart.describe(index)
+            if index is not None
+            else "Hover the chart or use the Left and Right keys to read each point."
         )
 
     def _hour_focus(self, index):
@@ -325,129 +445,125 @@ class ReportView(Gtk.Box):
         )
 
     def _render_runs(self, report):
-        clear_box(self.insights)
-        clear_box(self.breakdown)
-        self.insights.set_visible(bool(report.runs))
-        self.breakdown.set_visible(bool(report.runs))
+        for group in (self.estimates, self.insights, self.breakdown):
+            clear_box(group)
+            group.set_visible(bool(report.runs))
+        info = self.analysis
+        self._show_estimates(self.estimate_details)
         if not report.runs:
             return
+        self.estimates.append(text_label("Estimation review", "section-title"))
+        if info.count:
+            grid = hbox(
+                12,
+                metric("Planned focus", report_duration(info.planned)),
+                metric("Actual focus", report_duration(info.actual)),
+                metric("Difference", difference(info.difference)),
+            )
+            grid.set_homogeneous(True)
+            self.estimates.append(grid)
+            if info.count == 1:
+                summary = (
+                    "One subtask took longer than planned."
+                    if info.over
+                    else "One subtask finished within plan."
+                )
+            else:
+                summary = f"{info.over} of {info.count} completed subtasks took longer than planned."
+            self.estimate_details.set_label_widget(text_label(summary, "body-strong", wrap=True))
+            self.estimates.append(self.estimate_details)
+            self.estimates.append(
+                text_label(
+                    "Includes all focus time for these subtasks, even work on earlier days.",
+                    "secondary",
+                    wrap=True,
+                )
+            )
+        else:
+            self.estimates.append(
+                text_label(
+                    "No subtasks finished with a complete history in this period.", "secondary", wrap=True
+                )
+            )
+
         self.insights.append(text_label("Extra focus time", "section-title"))
-        average = (
-            format_duration(round(report.extra_seconds / report.extensions)) if report.extensions else "N/A"
+        self.extra_grid = self._four_columns(
+            metric("Extended batches", f"{report.extended_batches} / {report.subtasks_total}"),
+            metric("Extensions", str(report.extensions)),
+            metric("Extra time used", report_duration(report.extra_seconds)),
+            metric(
+                "Average per extension", report_duration(info.average) if info.average is not None else "N/A"
+            ),
         )
-        for name, value in (
-            ("Extended batches", f"{report.extended_batches} / {report.subtasks_total}"),
-            ("Extensions", str(report.extensions)),
-            ("Extra time used", format_duration(report.extra_seconds)),
-            ("Average per extension", average),
-        ):
-            label = text_label(name, "secondary", wrap=True)
-            label.set_hexpand(True)
-            self.insights.append(hbox(8, label, text_label(value, "body-strong", "numeric")))
+        self.insights.append(self.extra_grid)
+        if info.average is None and (report.extra_seconds or report.extensions):
+            self.insights.append(
+                text_label("Some extra time has no matching request in this period.", "secondary", wrap=True)
+            )
         categories = Counter()
         for run in report.runs:
-            categories[run.tag] += run.seconds
-        tag, seconds = categories.most_common(1)[0]
-        if seconds:
-            self.insights.append(text_label(f"Most focus: {tag} · {format_duration(seconds)}", wrap=True))
-        most = max(report.batches, key=lambda b: b.extensions)
-        if most.extensions:
-            self.insights.append(text_label(f"Most extensions: {most.title} ({most.extensions})", wrap=True))
+            categories[run.tag] += sum(b.actual_ms for b in run.batches)
+        tag, ms = categories.most_common(1)[0]
+        if ms:
+            self.insights.append(row("Most focus", tag, status_chip(report_duration(ms // 1000), "coding")))
+        if info.most_extended:
+            run, batch = info.most_extended
+            count = batch.extensions
+            self.insights.append(
+                row(
+                    "Most extensions",
+                    f"{run.name}  /  {batch.title}",
+                    status_chip(f"{count} request" if count == 1 else f"{count} requests", "extended"),
+                )
+            )
         self.breakdown.append(text_label("Target breakdown", "section-title"))
-        for i, run in enumerate(report.runs, 1):
-            item = Gtk.Expander()
-            done = sum(b.completed for b in run.batches)
-            title = text_label(f"{i}. {run.name}", "body-strong", ellipsize=True)
-            title.set_tooltip_text(run.name)
-            summary = f"{done}/{len(run.batches)} subtasks · {format_duration(run.seconds)} focus"
-            item.set_label_widget(vbox(3, title, text_label(summary, "secondary", wrap=True)))
-            item.connect("notify::expanded", self._expand_run, run)
-            self.breakdown.append(item)
-            if run.id in self._open_runs:
-                item.set_expanded(True)
+        append_page(self.breakdown, list(enumerate(report.runs, 1)), self._run_item)
+
+    def _run_item(self, indexed_run):
+        i, run = indexed_run
+        item = Gtk.Expander()
+        item.add_css_class("report-run")
+        done = sum(b.completed for b in run.batches)
+        stamp = run.started_at[:16].replace("T", " ")
+        summary = f"{run.tag}   ·   {stamp}   ·   {done}/{len(run.batches)} subtasks"
+        title = text_label(f"{i}. {run.name}", "card-title", wrap=True)
+        copy = vbox(4, title, text_label(summary, "secondary", wrap=True))
+        copy.set_hexpand(True)
+        focus = text_label(report_duration(run.seconds), "body-strong", "numeric", xalign=1)
+        status = status_chip("Completed", "success") if run.completed else status_chip("Unfinished", "paused")
+        item.set_label_widget(hbox(12, copy, vbox(4, focus, status)))
+        item.connect("notify::expanded", self._expand_run, run)
+        if run.id in self._open_runs:
+            item.set_expanded(True)
+        return item
 
     def _expand_run(self, item, _param, run):
         if not item.get_expanded():
             self._open_runs.discard(run.id)
+            item.set_child(None)
             return
         self._open_runs.add(run.id)
-        if item.get_child():
-            return
-        rows = vbox(10)
-        rows.add_css_class("entry-arrival")
+        rows = vbox(0)
+        rows.add_css_class("batch-list")
         rows.append(
             text_label(
-                f"{run.started_at.replace('T', ' ')} · {run.tag} · "
-                f"{format_duration(run.planned_seconds)} planned",
+                f"Full plan {report_duration(run.planned_seconds)}   ·   "
+                f"Focus in period {report_duration(run.seconds)}",
                 "secondary",
                 wrap=True,
             )
         )
-        for i, batch in enumerate(run.batches, 1):
-            status = "Done" if batch.completed else "Open"
-            if batch.partial:
-                status = "Partial history"
-            title = text_label(f"{i}. {batch.title}", "body-strong", wrap=True)
-            details = (
-                f"{status} · Plan {format_duration(batch.planned_seconds)} · "
-                f"Actual {format_duration(batch.seconds)} · Extra {format_duration(batch.extra_seconds)}"
-            )
-            rows.append(vbox(3, title, text_label(details, "secondary", wrap=True)))
+        append_page(rows, list(enumerate(run.batches, 1)), self._batch_row)
         item.set_child(rows)
 
-    def _on_chart_focus(self, index: int | None) -> None:
-        if index is None:
-            self.chart_focus_label.set_text(
-                "Hover the chart or use the Left and Right keys to read each point."
-            )
-        else:
-            self.chart_focus_label.set_text(self.chart.describe(index))
-
-    def _render_logs(self, logs: tuple[FocusLog, ...]) -> None:
-        clear_box(self.log_rows)
-        for log in logs:
-            when = log.ended_at[11:16]
-            if self.period == "month":
-                when = f"{log.local_date_key[8:10]} {when}"
-            elif self.period == "week":
-                when = f"{date.fromisoformat(log.local_date_key):%a} {when}"
-            time_label = text_label(when, "secondary", "numeric")
-            time_label.set_size_request(72, -1)
-            time_label.set_valign(Gtk.Align.START)
-            title = text_label(log.title, "body-strong", ellipsize=True)
-            origin = log.target_name or ("Timer" if log.source_type == "timer" else "Deleted target")
-            texts = vbox(2, title, text_label(origin, "secondary", "small", ellipsize=True))
-            texts.set_hexpand(True)
-            duration = text_label(format_duration(log.duration_seconds), "numeric")
-            if log.subtask_completed:
-                status = chip("Completed", "success")
-            elif log.source_type == "timer":
-                status = chip("Timer")
-            else:
-                status = chip("Partial", "rest")
-            row = hbox(10, time_label, texts, duration, status)
-            row.add_css_class("table-row")
-            self.log_rows.append(row)
+    @staticmethod
+    def _batch_row(indexed_batch):
+        index, batch = indexed_batch
+        return batch_row(batch, f"{index}. {batch.title}")
 
     def log_table(self) -> list[tuple[str, str, str, str, str]]:
         """Visible log rows as (time, title, origin, duration, status)."""
-        rows, row = [], self.log_rows.get_first_child()
-        while row is not None:
-            time_label = row.get_first_child()
-            texts = time_label.get_next_sibling()
-            duration = texts.get_next_sibling()
-            status = duration.get_next_sibling()
-            rows.append(
-                (
-                    time_label.get_text(),
-                    texts.get_first_child().get_text(),
-                    texts.get_last_child().get_text(),
-                    duration.get_text(),
-                    status.get_text(),
-                )
-            )
-            row = row.get_next_sibling()
-        return rows
+        return [line.values() for line in self.log_rows if isinstance(line, LogRow)]
 
     def export(self, kind: str) -> None:
         if self.report is None:

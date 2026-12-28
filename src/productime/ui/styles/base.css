@@ -481,8 +481,27 @@ spinbutton.vertical.big > text {
 
 /* Report and tables */
 
-.kpi-card { min-height: 92px; }
-.kpi-value { font-size: 34px; font-weight: 400; }
+.report-overview { background-color: @nav_active_bg; padding: 16px 20px; }
+.report-overview button.secondary { background-color: @bg_surface; color: @accent_text; }
+.report-overview button.secondary:hover { background-color: @bg_canvas; }
+.report-headline { font-size: 21px; font-weight: 700; }
+.report-number { font-size: 22px; font-weight: 600; }
+.report-run { padding: 10px 0; border-top: 1px solid @border_subtle; }
+.report-run > title, .report-run > box > title { padding: 6px 0; }
+.report-run > box > title:hover { color: @accent_text; }
+.batch-list { margin-top: 10px; }
+.batch-list > label { margin: 0 0 10px 16px; }
+.batch-list .table-row { background-color: @bg_surface_elevated; padding: 10px 16px; }
+.batch-list .table-row:nth-child(2) { border-radius: 16px 16px 0 0; }
+.batch-list .table-row:last-child { border-bottom: 0; border-radius: 0 0 16px 16px; }
+.batch-list .table-row:nth-child(2):last-child { border-radius: 16px; }
+.chip.extended { color: @extended_text; background-color: @extended_bg; }
+.kpi-card { padding: 13px 16px; }
+.kpi-value { font-size: 27px; font-weight: 600; }
+.compact .kpi-card { padding: 12px; }
+.compact .kpi-value, .compact .report-headline { font-size: 20px; }
+.compact .report-number { font-size: 18px; }
+.compact .table-row { padding: 12px 6px; }
 
 .kpi-badge {
   min-width: 32px;
@@ -490,8 +509,9 @@ spinbutton.vertical.big > text {
   border-radius: 9999px;
 }
 
-.kpi-badge.success { background-color: @success; color: @on_success; }
-.kpi-badge.duration { background-color: @duration_badge; color: @on_duration_badge; }
+.kpi-badge.success { background-color: @success_bg; color: @success_text; }
+.kpi-badge.duration { background-color: @violet_bg; color: @violet_text; }
+.kpi-badge.focus { background-color: @cobalt_bg; color: @cobalt_text; }
 
 .table-header {
   font-size: 12px;
