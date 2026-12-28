@@ -93,6 +93,10 @@ class SessionState:
         return len(self.plans)
 
     @property
+    def paused(self) -> bool:
+        return self.phase in (TargetPhase.PAUSED_WORK, TargetPhase.PAUSED_REST)
+
+    @property
     def plan(self) -> BatchPlan:
         return self.plans[self.batch_index - 1]
 

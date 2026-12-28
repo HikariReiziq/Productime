@@ -9,6 +9,11 @@ SURFACES = ("bg_canvas", "bg_surface", "bg_surface_elevated")
 
 # Normal-size text: WCAG AA needs 4.5:1.
 TEXT_PAIRS = [
+    *[("neutral", s) for s in (*SURFACES, "neutral_bg", "bg_track")],
+    ("nav_active_icon", "nav_active_bg"),
+    ("text_primary", "nav_active_bg"),
+    ("text_secondary", "nav_active_bg"),
+    ("text_secondary", "rest_bg"),
     *[("text_primary", s) for s in (*SURFACES, "bg_track")],
     *[("text_secondary", s) for s in (*SURFACES, "bg_track")],
     *[("text_muted", s) for s in (*SURFACES, "bg_track")],
@@ -30,6 +35,8 @@ TEXT_PAIRS = [
 
 # Rings, chart curve, focus outline, field borders, state dots: WCAG 1.4.11 needs 3:1.
 GRAPHIC_PAIRS = [
+    ("ring", "nav_active_bg"),
+    ("nav_active_icon", "bg_surface"),
     *[("ring", s) for s in (*SURFACES, "bg_track")],
     *[("live_dot", s) for s in SURFACES],
     *[("accent", s) for s in ("bg_canvas", "bg_surface")],

@@ -43,10 +43,11 @@ RING_TONE = {
     TargetPhase.WORKING: "focus",
     TargetPhase.SNOOZING: "focus",
     TargetPhase.RESTING: "rest",
-    TargetPhase.PAUSED_REST: "rest",
+    TargetPhase.PAUSED_REST: "paused",
     TargetPhase.AWAITING_SUBTASK_GATE: "alert",
     TargetPhase.READY_FOR_NEXT: "alert",
-    TargetPhase.PAUSED_WORK: "idle",
+    TargetPhase.AWAITING_FINAL_CONFIRMATION: "alert",
+    TargetPhase.PAUSED_WORK: "paused",
 }
 _CHECKABLE = (
     TargetPhase.WORKING,
@@ -55,7 +56,6 @@ _CHECKABLE = (
     TargetPhase.AWAITING_SUBTASK_GATE,
 )
 _PAUSABLE = (TargetPhase.WORKING, TargetPhase.SNOOZING, TargetPhase.RESTING)
-_PAUSED = (TargetPhase.PAUSED_WORK, TargetPhase.PAUSED_REST)
 _RESTING = (TargetPhase.RESTING, TargetPhase.PAUSED_REST)
 COMPLETE_TIP = "Complete subtask"
 NEXT_TIP = "Start the next batch"
@@ -164,8 +164,12 @@ class FocusTargetView(Gtk.Box):
         if state.phase in (TargetPhase.RESTING, TargetPhase.PAUSED_REST) and state.plan.break_type == "long":
             phase_text = "Long rest" if state.phase is TargetPhase.RESTING else "Long rest paused"
         self.phase_text = phase_text
-        phase_kind = {"rest": "rest", "alert": "alert"}.get(RING_TONE.get(state.phase, ""), "")
+        phase_kind = RING_TONE.get(state.phase, "")
         self.chips.append(chip(phase_text, phase_kind))
+        if state.paused:
+            self.add_css_class("session-paused")
+        else:
+            self.remove_css_class("session-paused")
         self.subtask_label.set_text(session.batch.subtask_title)
 
         # During a break (but not the final one) the check button starts the next batch early.
@@ -174,8 +178,8 @@ class FocusTargetView(Gtk.Box):
         tip = NEXT_TIP if moves_on else COMPLETE_TIP
         self.complete_button.set_tooltip_text(tip)
         set_accessible_label(self.complete_button, tip)
-        self.pause_button.set_sensitive(state.phase in _PAUSABLE or state.phase in _PAUSED)
-        paused = state.phase in _PAUSED
+        self.pause_button.set_sensitive(state.phase in _PAUSABLE or state.paused)
+        paused = state.paused
         self.pause_button.set_icon_name(
             "media-playback-start-symbolic" if paused else "media-playback-pause-symbolic"
         )
@@ -209,11 +213,8 @@ class FocusTargetView(Gtk.Box):
         self.slots = slots_from_batches(target.batches)
         self.timeline.set_slots(
             self.slots,
-            live=True,
-            active_batch=state.batch_index,
-            resting=state.phase in _RESTING,
+            session=state,
             completed={b.batch_index for b in target.batches if b.status == "completed"},
-            snooze_count=state.snooze_count,
         )
         self.tick()
 
@@ -286,7 +287,7 @@ class FocusTargetView(Gtk.Box):
         session = self.scheduler.session
         if session is None:
             return
-        if session.state.phase in _PAUSED:
+        if session.state.paused:
             self._run(self.scheduler.resume_session)
         else:
             self._run(self.scheduler.pause_session)

@@ -272,5 +272,5 @@ class SettingsDialog(Adw.PreferencesDialog):
             self.sync()
 
     def _show_welcome(self) -> None:
+        self.connect("closed", lambda *_: self._window.open_welcome())
         self.close()
-        self._window.open_welcome()

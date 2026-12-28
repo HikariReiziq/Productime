@@ -90,6 +90,18 @@ class PioBadge(Gtk.DrawingArea):
 
     def _draw(self, area, cr, w, h):
         t = self.progress
+        if self.kind == "batch":
+            lift = sin(pi * t)
+            pio.pio(
+                cr,
+                w / 2,
+                h * 0.56 - 7 * lift,
+                h * 0.38,
+                tilt=-0.12 + 0.18 * lift,
+                turn=pio.ease(t) * tau,
+                blink=lift**24,
+            )
+            return
         tilt = 0.18 * sin(8 * pi * t) * (1 - t) if self.kind == "alarm" else -0.10
         pio.pio(
             cr,

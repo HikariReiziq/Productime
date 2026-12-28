@@ -9,13 +9,12 @@ from gi.repository import Gio, GLib, Gtk
 
 from ....domain import target_engine
 from ....domain.formatters import format_clock, format_clock_range, format_hm, format_range
-from ....domain.models import TargetBatch, TimelineSlot
+from ....domain.models import TargetBatch, TargetPhase, TimelineSlot
 from ...motion import Transition
 from ...widgets.controls import ChoiceGroup, chip, hbox, text_label, vbox, wrap_row
 from ...widgets.progress_ring import ThemedArea
 
 NODE_WIDTH = 28
-SPINE_TOKENS = {"work": "ring", "short": "rest_text", "long": "rest_text"}
 BREAK_TITLES = {"short": "Short break", "long": "Long rest"}
 CLOCK_PREF = "timeline_clock"
 # While the clock view is on screen, its times move with the real clock.
@@ -52,6 +51,24 @@ def slots_from_batches(batches: Sequence[TargetBatch]) -> list[TimelineSlot]:
     return slots
 
 
+def _row_state(session, index, work, completed):
+    if session is None:
+        return "plan"
+    if index != session.batch_index:
+        return "done" if index in completed else "upcoming"
+    phase = session.phase
+    if phase in (TargetPhase.READY_FOR_NEXT, TargetPhase.AWAITING_FINAL_CONFIRMATION, TargetPhase.COMPLETED):
+        return "done"
+    if phase in (TargetPhase.RESTING, TargetPhase.PAUSED_REST):
+        if work:
+            return "done"
+    elif not work:
+        return "upcoming"
+    elif phase is TargetPhase.AWAITING_SUBTASK_GATE:
+        return "waiting"
+    return "paused" if session.paused else "active"
+
+
 class TimelineNode(ThemedArea):
     """One segment of the spine with its node. Purely visual: the row text carries the meaning."""
 
@@ -81,7 +98,7 @@ class TimelineNode(ThemedArea):
         theme = self.theme
         center_x, center_y = width / 2, height / 2
         cr.set_line_width(2)
-        cr.set_source_rgb(*theme.rgb(SPINE_TOKENS[self.kind]))
+        cr.set_source_rgb(*theme.rgb("neutral"))
         if not self._first:
             cr.move_to(center_x, 0)
             cr.line_to(center_x, center_y)
@@ -104,24 +121,30 @@ class TimelineNode(ThemedArea):
             cr.stroke()
             return
 
-        radius = {"work": 6, "short": 4, "long": 5}[self.kind]
+        current = self.state in ("active", "paused", "waiting")
+        radius = 8 if current else {"work": 6, "short": 4, "long": 5}[self.kind]
         cr.set_source_rgb(*theme.rgb("bg_surface"))
+        if self.state == "plan" and self.kind != "work":
+            cr.set_source_rgb(*theme.rgb("neutral"))
+            cr.rectangle(center_x - radius, center_y - radius, radius * 2, radius * 2)
+            cr.fill()
+            return
         cr.arc(center_x, center_y, radius + 2, 0, 2 * math.pi)
         cr.fill()
-        cr.set_source_rgb(*theme.rgb(SPINE_TOKENS[self.kind]))
-        if self.state == "active":
-            cr.set_line_width(3)
-            cr.arc(center_x, center_y, 8, 0, 2 * math.pi)
-            cr.stroke()
+        ink = "ring" if self.kind == "work" else "rest_text"
+        cr.set_source_rgb(*theme.rgb(ink if self.state == "active" else "neutral"))
+        cr.set_line_width(3 if current else 2)
+        cr.arc(center_x, center_y, radius, 0, 2 * math.pi)
+        cr.stroke()
+        if self.state in ("active", "waiting"):
             cr.arc(center_x, center_y, 3, 0, 2 * math.pi)
             cr.fill()
-        elif self.state == "upcoming":
+        elif self.state == "paused":
             cr.set_line_width(2)
-            cr.arc(center_x, center_y, radius, 0, 2 * math.pi)
+            for offset in (-2, 2):
+                cr.move_to(center_x + offset, center_y - 3.5)
+                cr.line_to(center_x + offset, center_y + 3.5)
             cr.stroke()
-        else:
-            cr.arc(center_x, center_y, radius, 0, 2 * math.pi)
-            cr.fill()
 
 
 class VerticalTimeline(Gtk.Box):
@@ -269,11 +292,8 @@ class VerticalTimeline(Gtk.Box):
         self,
         slots: Sequence[TimelineSlot],
         *,
-        live: bool = False,
-        active_batch: int | None = None,
-        resting: bool = False,
+        session: target_engine.SessionState | None = None,
         completed: Collection[int] = (),
-        snooze_count: int = 0,
     ) -> None:
         self.message_label.set_visible(False)
         self.total_label.set_visible(True)
@@ -288,6 +308,7 @@ class VerticalTimeline(Gtk.Box):
         self._active = None
         previous, self._parts = self._parts, {}
         total = sum(2 if s.break_minutes else 1 for s in slots)
+        snoozes = session.snooze_count if session else 0
         last_row = None
         for slot in slots:
             index = slot.batch_index
@@ -299,14 +320,7 @@ class VerticalTimeline(Gtk.Box):
                 )
             for kind, title, start, end in blocks:
                 work = kind == "work"
-                if not live:
-                    state = "plan"
-                elif index == active_batch and work != resting:
-                    state = "active"
-                elif index in completed or (index == active_batch and resting):
-                    state = "done"
-                else:
-                    state = "upcoming"
+                state = _row_state(session, index, work, completed)
                 key = index, kind
                 parts = previous.pop(key, None)
                 if not parts:
@@ -319,16 +333,16 @@ class VerticalTimeline(Gtk.Box):
                 label.set_text(title)
                 label.set_tooltip_text(title)
                 duration.set_text(f"{end - start}m")
-                active = state == "active"
+                if node.state != state:
+                    last_row.remove_css_class(node.state)
+                last_row.add_css_class(state)
+                active = state in ("active", "paused")
                 if active:
-                    last_row.add_css_class("active")
                     self._active = progress
-                else:
-                    last_row.remove_css_class("active")
                 progress.set_visible(active)
-                snooze.set_visible(bool(active and work and snooze_count))
+                snooze.set_visible(bool(active and work and snoozes))
                 if snooze.get_visible():
-                    snooze.set_text(f"Snoozed {snooze_count}x")
+                    snooze.set_text(f"Snoozed {snoozes}x")
                 self.nodes.append(node)
                 node.update(state, len(self.nodes) == total)
                 self._ranges.append((times, start, end))
@@ -346,7 +360,8 @@ class VerticalTimeline(Gtk.Box):
         texts.set_hexpand(True)
         texts.set_valign(Gtk.Align.CENTER)
         texts.add_css_class("timeline-texts")
-        duration = chip("", "coding" if kind == "work" else "rest")
+        duration = chip("")
+        duration.add_css_class("timeline-duration")
         snooze = chip("", "alert")
         duration.set_valign(Gtk.Align.CENTER)
         snooze.set_valign(Gtk.Align.CENTER)

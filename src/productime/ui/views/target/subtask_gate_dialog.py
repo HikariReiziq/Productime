@@ -6,33 +6,36 @@ from ....domain.models import TARGET_SNOOZE_MINUTES
 from ....domain.target_engine import InvalidTransition
 from ....domain.validation import MAX_SNOOZE_MINUTES
 from ....services.scheduler_service import SchedulerError
+from ...motion import PioBadge
 from ...widgets.controls import (
     AppDialog,
     hbox,
+    icon_button,
     make_button,
     set_accessible_label,
     set_button_text,
-    spin,
-    spin_value,
     text_label,
     vbox,
 )
-from .next_batch_dialog import session_card
 
-LIMIT_REACHED = "Snooze limit reached. Complete the subtask to rest or quit target."
+LIMIT_REACHED = "No snoozes left. Mark this task done or quit the target."
 
 
 class SubtaskGateDialog(AppDialog):
     def __init__(self, window):
-        super().__init__("Batch complete", width=480)
+        super().__init__(window.scheduler.session.target.name, width=460)
         self._window = window
         self._scheduler = window.scheduler
-
+        self.body.set_margin_top(0)
+        self.body.set_margin_bottom(10)
+        self.body.set_spacing(12)
+        self.art = PioBadge("batch", 96, animate=True)
+        self.art.set_content_width(160)
         self.heading_label = text_label("", "alert-heading", xalign=0.5, wrap=True)
-        self.prompt_label = text_label("", "section-title", xalign=0.5, wrap=True)
+        self.prompt_label = text_label("", "secondary", xalign=0.5, wrap=True)
         self.prompt_label.set_justify(Gtk.Justification.CENTER)
         self.complete_button = make_button(
-            "Check Subtask & Start Break",
+            "",
             "primary",
             "alert-primary",
             on_click=self.complete,
@@ -40,7 +43,6 @@ class SubtaskGateDialog(AppDialog):
         )
         self.complete_button.set_hexpand(True)
 
-        # Equal-width snooze choices on one row, like the option sheets, so nothing wraps unevenly.
         self.snooze_buttons = {
             minutes: make_button(f"{minutes} min", on_click=lambda m=minutes: self.snooze(m))
             for minutes in TARGET_SNOOZE_MINUTES
@@ -52,25 +54,37 @@ class SubtaskGateDialog(AppDialog):
             button.set_hexpand(True)
             button.set_tooltip_text(f"Work {button.get_label()} more, then check off")
             snooze_row.append(button)
-        self.custom_spin = spin(1, MAX_SNOOZE_MINUTES, 15)
-        self.custom_spin.set_tooltip_text("Custom snooze minutes")
-        set_accessible_label(self.custom_spin, "Custom snooze minutes")
-        self.custom_button = make_button(
-            "Snooze", "secondary", on_click=lambda: self.snooze(spin_value(self.custom_spin))
+        self.custom_button = make_button("Custom", "gate-custom", on_click=lambda: self._custom(True))
+        self.presets = hbox(6, snooze_row, self.custom_button)
+        self.custom_back = icon_button(
+            "go-previous-symbolic",
+            "Back to presets",
+            "ghost",
+            "gate-back",
+            on_click=lambda: self._custom(False),
         )
-        custom_caption = text_label("Custom minutes", "secondary")
-        for widget in (custom_caption, self.custom_button):
-            widget.set_valign(Gtk.Align.CENTER)
-        custom_row = hbox(12, custom_caption, self.custom_spin, self.custom_button)
-        custom_row.set_halign(Gtk.Align.CENTER)
+        self.minutes = Gtk.Entry(
+            input_purpose=Gtk.InputPurpose.DIGITS,
+            width_chars=4,
+            hexpand=True,
+            placeholder_text=f"1–{MAX_SNOOZE_MINUTES}",
+            xalign=0.5,
+        )
+        set_accessible_label(self.minutes, f"Extra minutes, 1 to {MAX_SNOOZE_MINUTES}")
+        self.minutes.connect("activate", lambda *_: self._add_time())
+        self.minutes.connect("changed", self._validate_minutes)
+        self.add_button = make_button("Add time", "secondary", on_click=self._add_time)
+        self.add_button.set_sensitive(False)
+        self.custom_row = hbox(
+            8, self.custom_back, self.minutes, text_label("min", "secondary"), self.add_button
+        )
+        self.custom_row.set_visible(False)
+        self.options = vbox(
+            10, text_label("Need more time?", "body-strong", xalign=0.5), self.presets, self.custom_row
+        )
         self.snooze_status = text_label("", "secondary", "small", xalign=0.5, wrap=True)
-        snooze_card = vbox(
-            12,
-            text_label("Need more time?", "body-strong", xalign=0.5),
-            snooze_row,
-            custom_row,
-            self.snooze_status,
-        )
+        self.snooze_status.set_justify(Gtk.Justification.CENTER)
+        snooze_card = vbox(10, self.options, self.snooze_status)
         snooze_card.add_css_class("option-section")
 
         self.error_label = text_label("", "error-text", wrap=True, xalign=0.5)
@@ -79,8 +93,7 @@ class SubtaskGateDialog(AppDialog):
         self.quit_button.set_halign(Gtk.Align.CENTER)
 
         for child in (
-            self.heading_label,
-            session_card("Did you finish", self.prompt_label),
+            vbox(6, self.art, self.heading_label, self.prompt_label),
             self.complete_button,
             snooze_card,
             self.error_label,
@@ -95,25 +108,33 @@ class SubtaskGateDialog(AppDialog):
             return
         state = session.state
         self.heading_label.set_text(f"Batch {state.batch_index} complete")
-        self.prompt_label.set_text(session.batch.subtask_title)
+        title = session.batch.subtask_title
+        self.prompt_label.set_text(
+            "Did you finish what you planned?"
+            if title == f"Batch {state.batch_index}"
+            else f"Did you finish “{title}”?"
+        )
         if not state.is_final_batch:
-            label = (
-                "Check Subtask & Start Break" if state.plan.break_ms else "Check Subtask & Start Next Batch"
-            )
+            label = "Mark done & start break" if state.plan.break_ms else "Mark done & start next batch"
         elif state.plan.break_ms:
-            label = "Check Subtask & Enter Final Rest"
+            label = "Mark done & start final rest"
         else:
-            label = "Check Subtask & Finish Target"
+            label = "Mark done & finish target"
         set_button_text(self.complete_button, label)
 
         can_snooze = state.can_snooze
+        self.options.set_visible(can_snooze)
+        self.options.set_sensitive(can_snooze)
         for button in (*self.snooze_buttons.values(), self.custom_button):
             button.set_sensitive(can_snooze)
-        self.custom_spin.set_sensitive(can_snooze)
         if state.snooze_limit is None:
             status = "Unlimited snoozes for this target."
         elif can_snooze:
-            status = f"{state.snoozes_left} of {state.snooze_limit} snoozes left"
+            status = (
+                "1 snooze left"
+                if state.snooze_limit == 1
+                else f"{state.snoozes_left} of {state.snooze_limit} snoozes left"
+            )
         else:
             status = LIMIT_REACHED
         self.snooze_status.set_text(status)
@@ -121,6 +142,31 @@ class SubtaskGateDialog(AppDialog):
             self.snooze_status.remove_css_class("error-text")
         else:
             self.snooze_status.add_css_class("error-text")
+
+    def _custom(self, opened: bool) -> None:
+        self.custom_row.set_visible(opened)
+        self.presets.set_visible(not opened)
+        self._show_error("")
+        if opened:
+            self._validate_minutes(self.minutes)
+            self.minutes.grab_focus()
+        else:
+            self.custom_button.grab_focus()
+
+    def _validate_minutes(self, entry):
+        text = entry.get_text().strip()
+        valid = (
+            0 < len(text) <= len(str(MAX_SNOOZE_MINUTES))
+            and text.isascii()
+            and text.isdigit()
+            and 1 <= int(text) <= MAX_SNOOZE_MINUTES
+        )
+        self.add_button.set_sensitive(valid)
+        self._show_error(f"Enter 1 to {MAX_SNOOZE_MINUTES} minutes." if text and not valid else "")
+
+    def _add_time(self):
+        if self.add_button.is_sensitive():
+            self.snooze(int(self.minutes.get_text()))
 
     def _show_error(self, message: str) -> None:
         self.error_label.set_text(message)

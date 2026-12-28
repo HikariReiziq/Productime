@@ -19,6 +19,21 @@
   <p><a href="docs/previews/productime-demo.mp4"><strong>Watch the 23-second demo</strong></a> · 1080p MP4 · Sample session with time compressed</p>
 </div>
 
+## Try the new quick tour
+
+**The screenshots and demo show v2.0.1 on `main`.** The published downloads above install
+v2.0.0. To try the new interface on Fedora, [run the current source](#development).
+
+Choose **Show me around** on first launch. A blue ring and arrow point to each of the five
+modes, then the theme, Settings and background controls. In a narrow window the guide follows
+the buttons to the bottom bar and header. Use **Back**, **Next** or the arrow keys to move.
+**Skip** or **Escape** leaves your settings alone. **Get Started** applies your choices.
+
+![The guide points to the Alarm button and explains repeating alarms and wake-up challenges](docs/screenshots/v2/quick-tour.png)
+
+Already use Productime? Open **Settings → About → Show Welcome Again**. The tour leaves
+your current page and drafts in place. If an alert needs attention, it interrupts the guide.
+
 ## A session in Productime
 
 Suppose you have two hours to prepare a presentation. Choose **Target**, enter the title and
@@ -30,8 +45,11 @@ and **Clock** to check when you will finish.
 
 - **Start Focus** opens the countdown. Choose a local song in the editor to loop it during work.
   It pauses for alerts and stops for breaks. Each batch starts the song from the beginning.
-- **Check off** the subtask to begin a break. If you need extra time, extend the batch up to
-  your snooze limit. The next batch waits until you are ready.
+- **Blue** shows the current focus block. **Green** marks a running break. Completed rows have
+  a check mark. Pausing turns the session indicators grey and keeps your place on the timeline.
+- **Mark done** checks off the subtask and starts the scheduled break. To keep working, choose
+  **1, 3, 5 or 10 minutes** or select **Custom**, enter 1 to 120 minutes and press **Add time**.
+  Each extension counts toward the snooze limit you set for that target.
 - The final break chimes once at zero. Choose **Finish Target** when you want to close it.
 - **Report** shows targets and subtasks completed out of the total, time spent focusing and
   how often you needed extensions. Switch between day, week and month or export CSV or JSON.
@@ -65,6 +83,10 @@ planned batch on the day it started. Expand a target to see individual subtasks,
 
 ### Screenshots
 
+| Batch complete | Custom extra time | Quick tour on a narrow screen |
+| --- | --- | --- |
+| ![Pio and four quick choices for extending a batch](docs/screenshots/v2/batch-complete.png) | ![An editable minute field with a back arrow and Add time](docs/screenshots/v2/custom-minutes.png) | ![The guide points to Report in the bottom bar](docs/screenshots/v2/compact-tour.png) |
+
 | Create a target | Review the month |
 | --- | --- |
 | ![Study target with four named subtasks](docs/screenshots/v2/editor.png) | ![Monthly progress and focus chart](docs/screenshots/v2/month-display.png) |
@@ -79,6 +101,8 @@ planned batch on the day it started. Expand a target to see individual subtasks,
 | ![Pio Focus and a message about time](docs/screenshots/v2/welcome.png) | ![A running target and saved plans](docs/screenshots/v2/home.png) |
 | **Break** | **Stopwatch** |
 | ![Pio resting after the first batch](docs/screenshots/v2/rest.png) | ![Lap times and split differences](docs/screenshots/v2/stopwatch.png) |
+| **Break paused** | **Check off a subtask** |
+| ![A grey progress ring and pause marker on the current break](docs/screenshots/v2/paused-rest.png) | ![Checking off the second subtask before a break](docs/screenshots/v2/check-off.png) |
 | **Lightweight mode** | **Clear History** |
 | ![Animation and interaction settings disabled together](docs/screenshots/v2/settings.png) | ![History preview by date range](docs/screenshots/v2/history.png) |
 
@@ -110,14 +134,14 @@ For individual controls, select **Full**, **Reduced** or **Off** under **Motion*
 
 | Scenario | Normal | Lightweight |
 | --- | ---: | ---: |
-| Idle on Target | 94.8 MiB | 85.4 MiB |
-| Six-batch focus session | 103.9 MiB | 89.4 MiB |
-| Focus with local PCM WAV playback | 107.9 MiB | 96.4 MiB |
-| Idle after using all five modes | 118.0 MiB | 111.2 MiB |
-| CPU while idle on Target | 0.020% | 0.018% |
-| CPU with the stopwatch visible | 7.48% | 1.46% |
+| Idle on Target | 95.0 MiB | 85.9 MiB |
+| Six-batch focus session | 104.0 MiB | 89.9 MiB |
+| Focus with local PCM WAV playback | 108.1 MiB | 96.7 MiB |
+| Idle after using all five modes | 116.5 MiB | 111.9 MiB |
+| CPU while idle on Target | 0.016% | 0.017% |
+| CPU with the stopwatch visible | 5.32% | 1.19% |
 
-These are observations from separate Productime processes on Fedora 45 with Python 3.15,
+These are observations from separate Productime 2.0.1 processes on Fedora 45 with Python 3.15,
 a headless Wayland session, the Cairo renderer and a silent GStreamer output. The table
 shows resident memory (RSS) and process CPU sampled over three seconds after each view
 settled. Hardware, screen size, audio codecs and the display backend affect the results.
@@ -194,7 +218,8 @@ laps last until you quit.
 | Ctrl+1 through Ctrl+5 | Target, Alarm, Stopwatch, Timer, Report |
 | Ctrl+N | Create an item in the current mode |
 | Tab, Shift+Tab, Enter, Space | Move between and activate controls |
-| Escape | Skip the intro, close an editor or collapse a ringing alert to its bar |
+| Escape | Skip the intro or tour, close an editor or collapse a ringing alert to its bar |
+| Left, Right during the tour | Go back or advance one step |
 | Left, Right, Home, End | Explore a report chart |
 | Ctrl+Q | Quit Productime |
 

@@ -9,6 +9,8 @@
 @define-color text_primary #0B1D48;
 @define-color text_secondary #415372;
 @define-color text_muted #536581;
+@define-color neutral #555D69;
+@define-color neutral_bg #EDF0F4;
 
 @define-color accent #2461EE;
 @define-color on_accent #FFFFFF;

@@ -5,7 +5,7 @@ import sqlite3
 from gi.repository import Gtk
 
 from ....domain.formatters import format_duration, format_hm, format_hms
-from ....domain.models import Target, TargetPhase
+from ....domain.models import Target
 from ....domain.target_engine import InvalidTransition
 from ....services.scheduler_service import SchedulerError
 from ... import pio
@@ -23,8 +23,6 @@ from ...widgets.controls import (
 from ...widgets.progress_ring import ProgressRing, ThemedArea
 from ...widgets.state_panels import StatePanel, ViewStates
 from .focus_target_view import PHASE_TEXT, FocusTargetView
-
-_PAUSED = (TargetPhase.PAUSED_WORK, TargetPhase.PAUSED_REST)
 
 
 class TodayView(Gtk.Box):
@@ -196,7 +194,14 @@ class TodayView(Gtk.Box):
             return
         done = next_target.completed_batches
         count = len(next_target.batches)
-        self.hero_ring.set_progress(done / max(count, 1), f"{done}/{count}", "Batches")
+        paused = session is not None and session.state.paused
+        if paused:
+            self.hero.add_css_class("session-paused")
+        else:
+            self.hero.remove_css_class("session-paused")
+        self.hero_ring.set_progress(
+            done / max(count, 1), f"{done}/{count}", "Batches", "paused" if paused else "focus"
+        )
         self.hero_label.set_text(
             "In progress"
             if session
@@ -212,8 +217,8 @@ class TodayView(Gtk.Box):
             self.hero_detail.set_text(session.batch.subtask_title)
             self.hero_chips.append(chip(target.tag_label, tag_style(target.tag_color)))
             self.hero_chips.append(chip(f"Batch {state.batch_index} of {state.batch_count}"))
-            self.hero_chips.append(chip(PHASE_TEXT[state.phase]))
-            self.hero_button.set_label("Resume Focus" if state.phase in _PAUSED else "Open Focus")
+            self.hero_chips.append(chip(PHASE_TEXT[state.phase], "paused" if paused else ""))
+            self.hero_button.set_label("Resume Focus" if paused else "Open Focus")
             self.hero_dot.set_visible(True)
             return
         target = self._hero_target()
@@ -229,6 +234,9 @@ class TodayView(Gtk.Box):
         self.hero_dot.set_visible(False)
 
     def _status_chip(self, target: Target) -> Gtk.Label:
+        session = self.scheduler.session
+        if session and session.target.id == target.id and session.state.paused:
+            return chip("Paused", "paused")
         if target.status == "completed":
             return chip("Completed", "success")
         if target.status == "in_progress":

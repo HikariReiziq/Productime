@@ -329,6 +329,8 @@ class ProductimeWindow(Adw.ApplicationWindow):
         self.add_action(create)
 
     def _create_in_current_view(self) -> None:
+        if self.welcome_dialog:
+            return
         view = self._views.get(self.current or "")
         if view is not None and hasattr(view, "create"):
             view.create()
@@ -380,6 +382,8 @@ class ProductimeWindow(Adw.ApplicationWindow):
         """Show a view, or the Create or Edit page left open on it so a draft is never lost."""
         if name not in {item[0] for item in NAV_ITEMS}:
             return
+        if self.welcome_dialog:
+            self.welcome_dialog.close(remember=False)
         target = self.view(name)
         if self.current and name != self.current:
             self.selection.move(self.current, name)
@@ -401,12 +405,15 @@ class ProductimeWindow(Adw.ApplicationWindow):
 
     def _set_compact(self, compact: bool) -> None:
         self.compact = compact
+        if self.welcome_dialog:
+            self.welcome_dialog.shade.queue_draw()
         if compact:
             self.add_css_class("compact")
         else:
             self.remove_css_class("compact")
         for view in (*self._views.values(), *self._editors.values()):
             view.set_compact(compact)
+        self._update_live_pill()
 
     def editor_for(self, view_name: str):
         return self._editors.get(view_name)
@@ -484,6 +491,7 @@ class ProductimeWindow(Adw.ApplicationWindow):
 
     def _update_live_pill(self) -> None:
         session = self.scheduler.session
+        paused = session is not None and session.state.paused
         running = [r for r in self.scheduler.timers.values() if r.status == "running"]
         if session is not None and session.state.phase is TargetPhase.READY_FOR_NEXT:
             text = f"{session.target.name}  \u00b7  Ready for Batch {session.state.batch_index + 1}"
@@ -500,8 +508,20 @@ class ProductimeWindow(Adw.ApplicationWindow):
             self.live_pill.set_visible(False)
             self.compact_brand_label.set_visible(True)
             return
+        if paused != self.live_pill.has_css_class("session-paused"):
+            if paused:
+                self.live_pill.add_css_class("session-paused")
+            else:
+                self.live_pill.remove_css_class("session-paused")
+            self.live_pill.set_tooltip_text("Open paused session" if paused else "Open the running session")
+        if paused:
+            text = (
+                f"Paused · {format_countdown(session.state.remaining_ms / 1000)}"
+                if self.compact
+                else f"Paused · {text}"
+            )
         self.live_label.set_text(text)
-        set_accessible_label(self.live_pill, f"Running: {text}")
+        set_accessible_label(self.live_pill, text if paused else f"Running: {text}")
         self.live_pill.set_visible(True)
         # A narrow header has room for the session or the app name, and the session matters more.
         self.compact_brand_label.set_visible(False)
@@ -524,6 +544,8 @@ class ProductimeWindow(Adw.ApplicationWindow):
             self._alert_key = key
             self._alert_collapsed = False
             if alert is not None:
+                if self.welcome_dialog:
+                    self.welcome_dialog.close(remember=False)
                 self.splash.cancel()
                 self.set_visible(True)
                 self.present()
@@ -602,6 +624,7 @@ class ProductimeWindow(Adw.ApplicationWindow):
         )
         self._syncing = True
         for button in self._pin_buttons:
+            button.set_icon_name("productime-pin-on-symbolic" if keep else "productime-pin-symbolic")
             button.set_active(keep)
             button.set_tooltip_text(pin_tip)
             set_accessible_label(button, "Keep running when closed")
@@ -641,12 +664,16 @@ class ProductimeWindow(Adw.ApplicationWindow):
             self.settings_dialog = None
 
     def open_welcome(self) -> None:
+        if self.welcome_dialog or self.scheduler.current_alert():
+            return
         from .welcome_dialog import WelcomeDialog
 
         dialog = WelcomeDialog(self)
-        dialog.connect("closed", lambda _d: setattr(self, "welcome_dialog", None))
         self.welcome_dialog = dialog
-        dialog.present(self)
+        self.root.set_can_focus(False)
+        self.root.set_can_target(False)
+        self.toast_overlay.get_child().add_overlay(dialog)
+        dialog.next_button.grab_focus()
 
     def request_save_backup(self) -> None:
         name = f"productime-backup-{self.app.clock.now():%Y%m%d}.json"
@@ -755,6 +782,8 @@ class ProductimeWindow(Adw.ApplicationWindow):
 
     def _on_close_request(self, _window) -> bool:
         """Closing hides the window while timers or alarms still need the process alive."""
+        if self.welcome_dialog:
+            self.welcome_dialog.close(remember=False)
         if not self.goodbye(self._close_now):
             self._close_now()
         return True
@@ -779,6 +808,8 @@ class ProductimeWindow(Adw.ApplicationWindow):
         GTK 4 emits "destroy" only when the last reference drops, and Python keeps
         references alive, so cleanup cannot wait for that signal.
         """
+        if self.welcome_dialog:
+            self.welcome_dialog.close(remember=False)
         self.splash.cancel()
         self._animation_settings.disconnect(self._animation_handler)
         self.scheduler.unsubscribe(self._on_scheduler_changed)

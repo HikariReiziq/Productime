@@ -11,7 +11,13 @@ from ..motion import Transition
 ARC_START = math.radians(120)
 ARC_SWEEP = math.radians(300)
 
-TONES = {"focus": "ring", "rest": "rest_text", "alert": "alert_text", "idle": "text_muted"}
+TONES = {
+    "focus": "ring",
+    "rest": "rest_text",
+    "alert": "alert_text",
+    "idle": "text_muted",
+    "paused": "neutral",
+}
 
 
 class ThemedArea(Gtk.DrawingArea):
@@ -128,6 +134,6 @@ class ProgressRing(ThemedArea):
         if self._caption:
             caption = self.numeric_layout(self._caption, max(11, text_px * 0.32), Pango.Weight.NORMAL)
             caption_width, _caption_height = caption.get_pixel_size()
-            cr.set_source_rgb(*theme.rgb("text_secondary"))
+            cr.set_source_rgb(*theme.rgb("neutral" if self._tone == "paused" else "text_secondary"))
             cr.move_to(center_x - caption_width / 2, center_y + text_height / 2 - offset + 2)
             PangoCairo.show_layout(cr, caption)

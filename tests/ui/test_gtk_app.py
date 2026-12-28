@@ -460,10 +460,12 @@ class ShellTests(GtkAppTestCase):
 
     def test_pin_icon_switches_keep_running_and_explains_itself(self):
         pin = self.window.pin_button()
+        self.assertEqual(pin.get_icon_name(), "productime-pin-on-symbolic")
         self.assertTrue(pin.get_active())
         self.assertIn("on", pin.get_tooltip_text())
 
         self.click(pin)
+        self.assertEqual(pin.get_icon_name(), "productime-pin-symbolic")
 
         self.assertEqual(self.repo.get_pref("close_to_background", ""), "0")
         self.assertIn("off", pin.get_tooltip_text())
@@ -510,6 +512,37 @@ class CompactLayoutTests(GtkAppTestCase):
 
     def minimum_width(self) -> int:
         return self.window.get_content().measure(Gtk.Orientation.HORIZONTAL, -1)[0]
+
+    def test_tour_follows_the_compact_navigation_and_tools_without_loading_views(self):
+        window = self.window
+        window.open_welcome()
+        tour = window.welcome_dialog
+        self.click(tour.next_button)
+        self.assertIs(tour.anchor(), window.nav_button("today", bottom=True))
+        self.click(tour.back_button)
+        self.assertIsNone(tour.anchor())
+        for _ in range(8):
+            tour.go(1)
+            pump(0.04)
+            self.assertTrue(tour.anchor().get_mapped())
+            self.assertLessEqual(tour.card.get_width(), window.get_width())
+        self.assertIs(tour.anchor(), window.pin_button(compact=True))
+        self.assertEqual(set(window._views), {"today"})
+        self.press_escape(tour)
+        self.assertTrue(window.root.get_can_focus())
+        self.assertTrue(window.root.get_can_target())
+
+    def test_custom_minutes_fit_a_narrow_gate_with_a_default_batch_name(self):
+        target = self.repo.create_target(short_target(subtask_titles=("", "")))
+        self.window.view("today").start_target(target.id)
+        self.advance(60)
+        gate = self.window.alert_dialog
+        self.assertEqual(gate.prompt_label.get_text(), "Did you finish what you planned?")
+        self.assertLessEqual(gate.get_width(), 420)
+        self.click(gate.custom_button)
+        gate.minutes.set_text("120")
+        gate.minutes.emit("activate")
+        self.assertEqual(self.scheduler.session.state.remaining_ms, 120 * 60_000)
 
     def test_narrow_window_uses_the_bottom_bar(self):
         self.assertEqual(self.window.get_width(), 420)
@@ -771,6 +804,8 @@ class TargetFlowTests(GtkAppTestCase):
 
         self.assertEqual(dialog.timeline.total_text, "Total Timeline: 6h 40m")
         entries = dialog.timeline.entries()
+        self.assertTrue(entries and all(entry[3] == "plan" for entry in entries))
+        self.assertTrue(all(node.get_parent().has_css_class("plan") for node in dialog.timeline.nodes))
         self.assertEqual(len(entries), 12)
         self.assertEqual(
             [entry[2] for entry in entries[:4]],
@@ -986,12 +1021,15 @@ class TargetFlowTests(GtkAppTestCase):
         self.assertIsInstance(gate, SubtaskGateDialog)
         self.assertTrue(gate.complete_button.get_mapped())
         self.assertEqual(self.phase, TargetPhase.AWAITING_SUBTASK_GATE)
+        self.assertEqual(focus.timeline.nodes[0].state, "waiting")
+        self.assertIsNone(focus.timeline._active)
         self.assertTrue(self.audio_playing())
         self.assertEqual(self.app.audio.alert_sound_id, "bundled-community")
         self.assertEqual(gate.heading_label.get_text(), "Batch 1 complete")
-        self.assertEqual(gate.prompt_label.get_text(), "First step")
-        self.assertEqual(text_of(gate.complete_button), "Check Subtask & Start Break")
-        self.assertEqual(gate.snooze_status.get_text(), "1 of 1 snoozes left")
+        self.assertEqual(gate.get_title(), "Quick target")
+        self.assertEqual(gate.prompt_label.get_text(), "Did you finish “First step”?")
+        self.assertEqual(text_of(gate.complete_button), "Mark done & start break")
+        self.assertEqual(gate.snooze_status.get_text(), "1 snooze left")
         self.assertEqual(sorted(gate.snooze_buttons), [1, 3, 5, 10])
 
         self.advance(45 * 60)
@@ -1010,6 +1048,8 @@ class TargetFlowTests(GtkAppTestCase):
         for button in (*gate.snooze_buttons.values(), gate.custom_button):
             self.assertFalse(button.is_sensitive())
         self.assertEqual(gate.snooze_status.get_text(), LIMIT_REACHED)
+        self.assertFalse(gate.custom_button.get_mapped())
+        self.assertFalse(gate.snooze_buttons[1].get_mapped())
         with self.assertRaises(InvalidTransition):
             self.scheduler.snooze_session(1)
 
@@ -1030,6 +1070,11 @@ class TargetFlowTests(GtkAppTestCase):
         width = body.get_width()
 
         self.assertEqual(gate.heading_label.get_xalign(), 0.5)
+        self.assertFalse(gate.minutes.get_mapped())
+        self.assertFalse(self.widgets_under(gate, Gtk.SpinButton))
+        self.assertEqual(gate.art.kind, "batch")
+        pump(0.75)
+        self.assertEqual(gate.art.motion.tick_id, 0)
         ok, primary = gate.complete_button.compute_bounds(body)
         self.assertTrue(ok)
         self.assertAlmostEqual(primary.get_width(), width, delta=1)
@@ -1052,8 +1097,20 @@ class TargetFlowTests(GtkAppTestCase):
         gate = self.window.alert_dialog
         self.assertEqual(gate.snooze_status.get_text(), "Unlimited snoozes for this target.")
 
-        gate.custom_spin.set_value(7)
         self.click(gate.custom_button)
+        self.assertTrue(gate.minutes.get_mapped())
+        for bad in ("0", "121", "6.5", "-7", "12a", "1000", ""):
+            gate.minutes.set_text(bad)
+            self.assertFalse(gate.add_button.is_sensitive())
+            gate.minutes.emit("activate")
+            self.assertEqual(self.phase, TargetPhase.AWAITING_SUBTASK_GATE)
+        gate.minutes.set_text("120")
+        self.assertTrue(gate.add_button.is_sensitive())
+        self.click(gate.custom_back)
+        self.assertTrue(gate.snooze_buttons[5].get_mapped())
+        self.click(gate.custom_button)
+        gate.minutes.set_text("7")
+        self.click(gate.add_button)
 
         self.assertEqual(self.phase, TargetPhase.SNOOZING)
         self.assertEqual(self.scheduler.session.state.remaining_ms, 7 * 60_000)
@@ -1092,6 +1149,9 @@ class TargetFlowTests(GtkAppTestCase):
         self.scheduler.complete_subtask()
         self.advance(90)
         self.assertEqual(self.scheduler.session.state.remaining_ms, 0)
+        timeline = self.window.view("today").focus_view.timeline
+        self.assertIsNone(timeline._active)
+        self.assertEqual([node.state for node in timeline.nodes], ["done"] * 4)
         self.press_escape(self.window.alert_dialog)
         self.assertTrue(self.window.alert_bar.get_visible())
         self.click(self.window.alert_bar_button)
@@ -1112,7 +1172,7 @@ class TargetFlowTests(GtkAppTestCase):
         self.assertFalse(focus.complete_button.is_sensitive() and self.phase is TargetPhase.RESTING)
         self.advance(60)
         gate = self.window.alert_dialog
-        self.assertEqual(text_of(gate.complete_button), "Check Subtask & Enter Final Rest")
+        self.assertEqual(text_of(gate.complete_button), "Mark done & start final rest")
         self.click(gate.complete_button)
 
         self.assertTrue(self.scheduler.session.state.in_final_rest)
@@ -1163,6 +1223,9 @@ class TargetFlowTests(GtkAppTestCase):
 
     def test_a_finished_break_waits_for_the_user_with_a_looping_sound(self):
         today, _target = self.rest_over(snooze_limit=1)
+        self.assertEqual(
+            [node.state for node in today.focus_view.timeline.nodes], ["done", "done", "upcoming", "upcoming"]
+        )
 
         dialog = self.window.alert_dialog
         self.assertIsInstance(dialog, NextBatchDialog)
@@ -1262,6 +1325,53 @@ class TargetFlowTests(GtkAppTestCase):
             if previous is not None:
                 self.assertAlmostEqual(bounds.get_y(), previous.get_y() + previous.get_height(), delta=0.5)
             previous = bounds
+
+    def test_paused_focus_and_break_share_a_neutral_ring_row_and_live_label(self):
+        today, _ = self.start_short_target()
+        focus = today.focus_view
+        for index, tone in enumerate(("focus", "rest")):
+            if index:
+                self.scheduler.complete_subtask()
+            self.advance(10)
+            self.assertEqual(focus.ring.tone, tone)
+            node = focus.timeline.nodes[index]
+            row = node.get_parent()
+            self.assertEqual(node.state, "active")
+            portion = focus.timeline._active.get_fraction()
+            self.click(focus.pause_button)
+            self.app.theme.set_dark(not self.app.theme.dark)
+            self.choose(focus.timeline.mode_group, "clock" if index == 0 else "duration")
+            self.advance(20)
+            self.assertEqual(node.state, "paused")
+            self.assertFalse(row.has_css_class("active"))
+            self.assertTrue(row.has_css_class("paused"))
+            self.assertEqual(focus.timeline._active.get_fraction(), portion)
+            self.assertEqual(focus.ring.tone, "paused")
+            self.assertEqual(today.hero_ring.tone, "paused")
+            self.assertIn("Paused", self.window.live_label.get_text())
+            self.assertTrue(self.window.live_pill.has_css_class("session-paused"))
+            self.assertTrue(all(n.state == "upcoming" for n in focus.timeline.nodes[index + 1 :]))
+            self.click(focus.pause_button)
+            self.assertEqual(focus.ring.tone, tone)
+            self.assertTrue(row.has_css_class("active"))
+            self.assertFalse(row.has_css_class("paused"))
+            self.assertFalse(self.window.live_pill.has_css_class("session-paused"))
+
+    def test_long_rest_stays_paused_across_navigation(self):
+        target = self.repo.create_target(EXAMPLE_1)
+        today = self.go("today")
+        today.start_target(target.id)
+        for _ in range(2):
+            self.scheduler.complete_subtask()
+            self.scheduler.start_next_batch()
+        self.scheduler.complete_subtask()
+        self.scheduler.pause_session()
+        self.go("report")
+        self.assertIn("Paused", self.window.live_label.get_text())
+        self.click(self.window.live_pill)
+        self.assertEqual(today.focus_view.phase_text, "Long rest paused")
+        self.assertEqual(today.focus_view.timeline.nodes[5].state, "paused")
+        self.assertEqual(today.focus_view.ring.tone, "paused")
 
     def test_pause_resume_and_quit_keep_progress(self):
         today, target = self.start_short_target()
@@ -2646,17 +2756,42 @@ class SettingsTests(GtkAppTestCase):
 class WelcomeTests(GtkAppTestCase):
     show_welcome = True
 
+    def test_an_alert_interrupts_the_tour_without_applying_settings(self):
+        timer = self.repo.create_timer(timer_draft(duration_seconds=5))
+        self.scheduler.start_timer(timer.id)
+        self.advance(6)
+        self.assertIsNone(self.window.welcome_dialog)
+        self.assertIsInstance(self.window.alert_dialog, TimerExpiredDialog)
+        self.assertEqual(self.repo.get_pref("onboarding_done", "0"), "0")
+        self.assertTrue(self.window.root.get_can_target())
+        self.assertFalse((self.tmp / "config" / "autostart").exists())
+
+    def test_replay_preserves_disabled_login_and_skip_discards_tentative_changes(self):
+        self.click(self.window.welcome_dialog.skip_button)
+        self.window.open_welcome()
+        tour = self.window.welcome_dialog
+        tour.go(8)
+        self.assertFalse(tour.autostart_row.get_active())
+        tour.autostart_row.set_active(True)
+        tour.keep_running_row.set_active(False)
+        self.click(tour.skip_button)
+        self.assertTrue(self.window.keep_running_when_closed())
+        self.assertFalse((self.tmp / "config" / "autostart").exists())
+
     def test_first_launch_shows_the_welcome_pages_and_get_started_applies_the_choices(self):
         welcome = self.window.welcome_dialog
         self.assertIsNotNone(welcome)
-        self.assertEqual(len(welcome.pages), 4)
-        self.assertEqual(text_of(welcome.next_button), "Next")
+        self.assertEqual(text_of(welcome.next_button), "Show me around")
         self.assertFalse(welcome.back_button.get_visible())
 
-        for _ in range(3):
+        for index, name in enumerate((*VIEWS, "theme", "settings", "pin"), 1):
             self.click(welcome.next_button)
-            pump(0.1)
-        self.assertEqual(welcome.page_index, 3)
+            self.assertEqual(welcome.page_index, index)
+            self.assertTrue(welcome.anchor().get_mapped())
+            if name in VIEWS:
+                self.assertIs(welcome.anchor(), self.window.nav_button(name))
+            self.assertEqual(welcome.icon.get_icon_name(), welcome.anchor().get_icon_name())
+        self.assertEqual(set(self.window._views), {"today"})
         self.assertEqual(text_of(welcome.next_button), "Get Started")
         self.assertTrue(welcome.autostart_row.get_mapped())
         self.assertTrue(welcome.back_button.get_visible())
