@@ -17,6 +17,7 @@ from ...widgets.controls import (
     hbox,
     icon_button,
     make_button,
+    music_volume_scale,
     set_accessible_label,
     set_button_text,
     tag_style,
@@ -112,6 +113,15 @@ class FocusTargetView(Gtk.Box):
 
         self.music_label = text_label("", "secondary", "small", ellipsize=True, xalign=0.5)
         self.music_label.set_max_width_chars(40)
+        self.music_volume = music_volume_scale()
+        self.music_volume.connect(
+            "value-changed", lambda scale: window.app.set_music_volume(round(scale.get_value()))
+        )
+        self.music_controls = vbox(
+            4,
+            self.music_label,
+            hbox(8, text_label("Music volume", "secondary"), self.music_volume),
+        )
         self.left = vbox(
             14,
             hbox(8, self.rest_pio, self.title_label),
@@ -120,7 +130,7 @@ class FocusTargetView(Gtk.Box):
             self.ring,
             self.hint_label,
             controls,
-            self.music_label,
+            self.music_controls,
             self.finish_button,
             self.gate_button,
             self.ready_button,
@@ -153,8 +163,9 @@ class FocusTargetView(Gtk.Box):
         state, target = session.state, session.target
         self.rest_pio.set_visible(state.phase in _RESTING or state.in_final_rest)
         self.title_label.set_text(target.name)
-        self.music_label.set_visible(bool(target.music_path))
+        self.music_controls.set_visible(bool(target.music_path))
         if target.music_path:
+            self.music_volume.set_value(target.music_volume)
             self.music_label.set_text("♫  " + Path(target.music_path).name)
             self.music_label.set_tooltip_text(target.music_path)
         clear_box(self.chips)

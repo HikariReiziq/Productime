@@ -46,6 +46,16 @@ _SNAPSHOT_FIELDS = (
 )
 # A saved moment longer than a day is corrupt, not a real countdown.
 _MAX_SNAPSHOT_MS = 24 * 60 * 60 * 1000
+_COUNTDOWN_MS = (1000, 2000, 3000, 4000, 5000)
+_SHORT_BREAK_MS = (*_COUNTDOWN_MS, 30_000)
+
+
+def _cue_deadlines(state: SessionState) -> tuple[int, ...]:
+    if state.phase in (TargetPhase.WORKING, TargetPhase.SNOOZING):
+        return _COUNTDOWN_MS
+    if state.phase is TargetPhase.RESTING and state.plan.break_type == "short":
+        return _SHORT_BREAK_MS
+    return ()
 
 
 class SchedulerError(Exception):
@@ -215,6 +225,7 @@ class Scheduler:
                 previous.target = self.repo.get_target(previous.target.id)
                 self._progress_dirty = True
             raise
+        self.audio.stop_target_cue()
         self._publish()
 
     def _rearm(self) -> None:
@@ -232,6 +243,7 @@ class Scheduler:
         self._elapsed_ns = now - leftover_ns
         previous_wall, self._wall = self._wall, self.clock.now()
 
+        before = self.session.state if self.session else None
         changed = False
         with self.repo.transaction():
             if elapsed_ms:
@@ -246,12 +258,23 @@ class Scheduler:
         if changed:
             self._sync_alert()
             self._emit()
+        if before and self.session and before.phase is self.session.state.phase:
+            remaining = self.session.state.remaining_ms
+            # After suspend, only the currently displayed second is still relevant.
+            second = ((remaining + 999) // 1000) * 1000
+            if second < before.remaining_ms and second in _cue_deadlines(before) and not self.current_alert():
+                self.audio.target_cue("bell" if second == 30_000 else "countdown")
         self._rearm()
 
     def next_wakeup_ms(self) -> int | None:
         candidates = []
         if self.session and self.session.state.phase in _COUNTING:
-            candidates.append(self.session.state.remaining_ms)
+            state = self.session.state
+            candidates.append(state.remaining_ms)
+            for deadline in reversed(_cue_deadlines(state)):
+                if deadline < state.remaining_ms:
+                    candidates.append(state.remaining_ms - deadline)
+                    break
         candidates.extend(r.remaining_ms for r in self.timers.values() if r.status == "running")
         if candidates:
             candidates.append(PERSIST_INTERVAL_MS - self._since_snapshot_ms)
@@ -1028,6 +1051,7 @@ class Scheduler:
 
     def reset_runtime(self) -> None:
         """Forget in-memory sessions after a backup restore replaced the stored data."""
+        self.audio.stop_target_cue()
         self.session = None
         self.last_completed_target = None
         self.timers.clear()

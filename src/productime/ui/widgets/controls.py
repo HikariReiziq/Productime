@@ -127,6 +127,17 @@ def wrap_row(
     return box
 
 
+def music_volume_scale() -> Gtk.Scale:
+    scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 5)
+    scale.set_hexpand(True)
+    scale.set_draw_value(True)
+    scale.set_digits(0)
+    scale.set_format_value_func(lambda _scale, value: f"{value:.0f}%")
+    scale.set_value_pos(Gtk.PositionType.RIGHT)
+    set_accessible_label(scale, "Music volume")
+    return scale
+
+
 def clear_box(box: Gtk.Widget) -> None:
     while (child := box.get_first_child()) is not None:
         box.remove(child)

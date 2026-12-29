@@ -364,7 +364,7 @@ class LoopPlayer:
 
 
 class AudioService:
-    """One looping alert player plus one preview player, both silent by default."""
+    """Coordinate alerts, previews, music and short effects without opening idle pipelines."""
 
     def __init__(
         self,
@@ -377,6 +377,7 @@ class AudioService:
         self._alert = LoopPlayer(audio_sink)
         self._preview = LoopPlayer(audio_sink)
         self._music = LoopPlayer(audio_sink)
+        self._cue = LoopPlayer(audio_sink, effect=True)
         self._effect = LoopPlayer(audio_sink, effect=True)
         self._music_path = None
         self._music_paused = False
@@ -433,9 +434,27 @@ class AudioService:
 
     def _apply_volume(self) -> None:
         self._alert.set_volume(self.effective_volume)
+        self._cue.set_volume(self.effective_volume)
         self._preview.set_volume(self.effective_volume)
         self._effect.set_volume(self.effective_volume * 0.55)
         self._music.set_volume(0 if self.muted else self._music_volume)
+
+    def set_music_volume(self, percent: int) -> None:
+        self._music_volume = max(0, min(100, int(percent))) / 100
+        self._music.set_volume(0 if self.muted else self._music_volume)
+
+    def target_cue(self, kind: str) -> None:
+        if kind not in ("countdown", "bell") or not self.effective_volume:
+            return
+        if self._alert.has_pipeline or self._preview.has_pipeline:
+            return
+        self._effect.stop()
+        self._cue.play(
+            self.library.assets_dir / f"target-{kind}.wav", loop=False, volume=self.effective_volume
+        )
+
+    def stop_target_cue(self) -> None:
+        self._cue.stop()
 
     def interact(self, kind="tap"):
         if kind not in ("tap", "start", "pause", "success", "drop"):
@@ -447,6 +466,7 @@ class AudioService:
             not self.interaction_sounds
             or not self.effective_volume
             or self.alert_sound_id
+            or self._cue.has_pipeline
             or self._preview.has_pipeline
             or now - self._last_effect < 0.12
         ):
@@ -457,6 +477,7 @@ class AudioService:
         )
 
     def chime(self, sound_id):
+        self.stop_target_cue()
         self.stop_preview()
         self._effect.stop()
         path = self._playable_path(sound_id)
@@ -471,7 +492,7 @@ class AudioService:
             self._music_path = None
             return
         self._music_paused = phase is TargetPhase.PAUSED_WORK
-        self._music_volume = session.target.music_volume / 100
+        self.set_music_volume(session.target.music_volume)
         if self._music_path != path:
             self._music.stop()
             if self._music_paused:
@@ -531,6 +552,7 @@ class AudioService:
         if self.alert_sound_id == sound_id and self._alert.has_pipeline:
             return
         self.alert_sound_id = sound_id
+        self.stop_target_cue()
         self._effect.stop()
         self.stop_preview()
         self._sync_music_pause()
@@ -597,6 +619,7 @@ class AudioService:
         self._finish_preview()
 
     def shutdown(self) -> None:
+        self.stop_target_cue()
         self._music.stop()
         self._effect.stop()
         self.stop_preview()

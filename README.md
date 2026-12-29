@@ -99,6 +99,17 @@ keeps your saved data.
 6. At the end of a batch, mark the subtask done or extend it. Confirm the next batch when
    you're ready. After the last break, choose **Finish Target**.
 
+### Music and countdown sounds
+
+If you chose a song, use **Music volume** below the focus controls to adjust it while you work,
+pause or take a break. Productime remembers the level for that target. Set it to **0%** to
+silence the song while keeping the countdown and alerts audible.
+
+Each focus batch and short break ends with five soft ticks, one per second. A bell also rings
+once with 30 seconds left in a short break. Extensions repeat the cues. Long rests keep their
+usual end alert. Use **Settings → Sound → Volume** for the cues and alerts, or **Mute all sounds**
+to silence Productime. The countdown still works in Lightweight mode and in the background.
+
 ### Need more time?
 
 Choose **1, 3, 5 or 10 min** for a quick extension. For another duration, choose

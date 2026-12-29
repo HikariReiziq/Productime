@@ -115,7 +115,7 @@ class SettingsDialog(Adw.PreferencesDialog):
         self.volume_scale.set_valign(Gtk.Align.CENTER)
         self.volume_scale.update_property([Gtk.AccessibleProperty.LABEL], ["Volume"])
         self.volume_scale.connect("value-changed", self._on_volume_changed)
-        volume_row = _row(Adw.ActionRow, "Volume", "Alarms, timers, and previews.")
+        volume_row = _row(Adw.ActionRow, "Volume", "Alarms, timers, Target cues and previews.")
         volume_row.add_suffix(self.volume_scale)
         self.mute_row = _row(Adw.SwitchRow, "Mute all sounds")
         self.mute_row.connect("notify::active", self._on_mute_changed)

@@ -157,6 +157,12 @@ class FakeAudio:
     def chime(self, sound_id):
         self.history.append(f"chime:{sound_id}")
 
+    def target_cue(self, kind):
+        self.history.append(f"cue:{kind}")
+
+    def stop_target_cue(self):
+        pass
+
     def start_alert(self, sound_id):
         if sound_id != self.alert_sound_id:
             self.history.append(f"start:{sound_id}")

@@ -2,6 +2,7 @@ import json
 import random
 import sqlite3
 import unittest
+from dataclasses import replace
 from datetime import date
 
 import _bootstrap  # noqa: F401
@@ -58,6 +59,75 @@ class TargetSessionTests(SchedulerTestCase):
         target = self.repo.create_target(draft)
         self.scheduler.start_target(target.id)
         return target
+
+    def cues(self):
+        return [event for event in self.audio.history if event.startswith("cue:")]
+
+    def test_background_wakes_for_each_countdown_and_short_break_bell(self):
+        self.start(short_target())
+        self.run_for(54)
+        self.assertEqual(self.cues(), [])
+        for n in range(1, 6):
+            self.assertEqual(self.scheduler.next_wakeup_ms(), 1000)
+            self.run_for(1, step=0.25)
+            self.scheduler.poll()
+            self.assertEqual(self.cues(), ["cue:countdown"] * n)
+        self.run_for(1)
+        self.assertEqual(self.scheduler.current_alert().kind, "gate")
+        self.scheduler.complete_subtask()
+        self.run_for(29.9)
+        self.assertEqual(self.scheduler.next_wakeup_ms(), 100)
+        self.run_for(0.1)
+        self.assertEqual(self.cues()[-1], "cue:bell")
+        self.run_for(30)
+        self.assertEqual(self.cues(), ["cue:countdown"] * 5 + ["cue:bell"] + ["cue:countdown"] * 5)
+        self.assertEqual(self.scheduler.current_alert().kind, "ready")
+
+    def test_snooze_and_extended_or_final_short_break_repeat_cues(self):
+        self.start(short_target())
+        self.run_for(60, step=60)
+        self.scheduler.snooze_session(1)
+        self.run_for(60)
+        self.assertEqual(self.cues(), ["cue:countdown"] * 5)
+        self.scheduler.complete_subtask()
+        self.run_for(60, step=60)
+        self.scheduler.extend_rest(1)
+        self.run_for(60)
+        self.scheduler.start_next_batch()
+        self.scheduler.complete_subtask()
+        self.run_for(60)
+        self.assertEqual(self.cues()[5:], (["cue:bell"] + ["cue:countdown"] * 5) * 2)
+        self.assertEqual(self.scheduler.current_alert().kind, "final")
+
+    def test_pause_sleep_and_early_start_do_not_replay_old_cues(self):
+        self.start(short_target())
+        self.run_for(55)
+        self.scheduler.pause_session()
+        self.run_for(10)
+        self.scheduler.resume_session()
+        self.run_for(0.5)
+        self.assertEqual(len(self.cues()), 1)
+        self.clock.suspend(3)
+        self.scheduler.poll()
+        self.assertEqual(len(self.cues()), 2)
+        self.scheduler.complete_subtask()
+        self.clock.suspend(45)
+        self.scheduler.poll()
+        self.scheduler.start_next_batch()
+        self.run_for(16)
+        self.assertEqual(len(self.cues()), 2)
+
+    def test_long_rest_and_simultaneous_timer_alert_suppress_cues(self):
+        self.start(replace(EXAMPLE_1, config=replace(EXAMPLE_1.config, long_rest_every=1)))
+        self.scheduler.start_timer(self.repo.create_timer(timer_draft(duration_seconds=2995)).id)
+        self.run_for(2995, step=2995)
+        self.assertEqual(self.scheduler.current_alert().kind, "timer")
+        self.run_for(5)
+        self.scheduler.complete_subtask()
+        self.scheduler.dismiss_timer(next(iter(self.scheduler.timers)))
+        self.run_for(1760, step=10)
+        self.run_for(40)
+        self.assertEqual(self.cues(), [])
 
     def test_work_countdown_reaches_the_gate_at_exactly_the_planned_time(self):
         self.start()

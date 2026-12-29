@@ -108,6 +108,39 @@ class AudioServiceTests(unittest.TestCase):
         self.assertFalse(self.audio._music.has_pipeline)
         self.assertFalse(self.audio._alert.has_pipeline)
 
+    def test_target_cues_mix_with_music_and_release_even_without_interaction_sounds(self):
+        self.audio.interaction_sounds = False
+        self.audio.set_volume(45)
+        song = make_wav(self.data.root / "song.wav", seconds=2)
+        session = SimpleNamespace(
+            state=SimpleNamespace(phase=TargetPhase.WORKING),
+            target=SimpleNamespace(music_path=str(song), music_volume=20),
+        )
+        self.audio.sync_music(session)
+        self.assertTrue(pump_until(lambda: self.audio._music.state == "playing"))
+        for kind in ("countdown", "bell"):
+            self.audio.target_cue(kind)
+            self.assertTrue(pump_until(lambda: self.audio._cue.state == "playing"))
+            self.assertAlmostEqual(self.audio._cue._volume_control.get_property("volume"), 0.45)
+            self.assertEqual(self.audio._music.state, "playing")
+            self.assertTrue(pump_until(lambda: not self.audio._cue.has_pipeline))
+        self.audio.set_muted(True)
+        self.audio.target_cue("bell")
+        self.assertFalse(self.audio._cue.has_pipeline)
+        self.audio.set_music_volume(10)
+        self.assertEqual(self.audio._music._volume_control.get_property("volume"), 0)
+        self.audio.set_muted(False)
+        self.assertAlmostEqual(self.audio._music._volume_control.get_property("volume"), 0.1)
+
+    def test_alert_interrupts_cue_and_has_priority(self):
+        self.audio.target_cue("bell")
+        self.assertTrue(self.audio._cue.has_pipeline)
+        self.audio.start_alert("bundled-digital")
+        self.assertFalse(self.audio._cue.has_pipeline)
+        self.audio.target_cue("countdown")
+        self.assertFalse(self.audio._cue.has_pipeline)
+        self.assertEqual(self.audio.alert_sound_id, "bundled-digital")
+
     def test_interaction_sound_is_optional_throttled_and_released(self):
         self.audio.interaction_sounds = False
         self.audio.interact()

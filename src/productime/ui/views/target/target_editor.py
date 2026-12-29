@@ -24,6 +24,7 @@ from ...widgets.controls import (
     hbox,
     icon_button,
     make_button,
+    music_volume_scale,
     set_accessible_label,
     spin,
     spin_value,
@@ -248,13 +249,8 @@ class TargetEditor(EditorPage):
         self.music_clear = icon_button(
             "window-close-symbolic", "Remove song", on_click=lambda: self._set_song(None)
         )
-        self.music_volume = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 5)
-        self.music_volume.set_hexpand(True)
+        self.music_volume = music_volume_scale()
         self.music_volume.set_value(target.music_volume if target else 40)
-        self.music_volume.set_draw_value(True)
-        self.music_volume.set_digits(0)
-        self.music_volume.set_value_pos(Gtk.PositionType.RIGHT)
-        set_accessible_label(self.music_volume, "Music volume")
         self.music_controls = vbox(
             8,
             hbox(6, self.music_name, self.music_preview, self.music_clear),

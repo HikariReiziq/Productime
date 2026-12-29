@@ -201,6 +201,10 @@ class Repository:
                 "INSERT INTO target_music VALUES (?, ?, ?)", (target_id, draft.music_path, draft.music_volume)
             )
 
+    def set_music_volume(self, target_id: str, volume: int) -> None:
+        with self.transaction():
+            self.conn.execute("UPDATE target_music SET volume = ? WHERE target_id = ?", (volume, target_id))
+
     def _insert_batches(self, target_id: str, draft: TargetDraft) -> None:
         slots = target_engine.build_timeline(draft.config, draft.subtask_titles)
         self.conn.executemany(

@@ -80,6 +80,8 @@ class ProductimeApp(Adw.Application):
         self.audio = None
         self.notifier = None
         self.scheduler = None
+        self._volume_save_id = 0
+        self._volume_target = None
         self.theme = None
         self.sleep_monitor = None
         self.add_main_option(
@@ -207,11 +209,35 @@ class ProductimeApp(Adw.Application):
         self.update_hold()
 
     def _on_scheduler_changed(self) -> None:
+        self._flush_music_volume()
         self.audio.sync_music(self.scheduler.session)
         self.update_hold()
         # Started at login there is no window yet: an alert is what brings it up.
         if self.window is None and self.scheduler.current_alert() is not None:
             self.present_immediate()
+
+    def set_music_volume(self, percent: int) -> None:
+        session = self.scheduler.session
+        if not session or not session.target.music_path or session.target.music_volume == percent:
+            return
+        session.target.music_volume = percent
+        self.audio.set_music_volume(percent)
+        if self._volume_save_id:
+            GLib.source_remove(self._volume_save_id)
+        self._volume_target = session.target
+        self._volume_save_id = GLib.timeout_add(300, self._flush_music_volume)
+
+    def _flush_music_volume(self) -> bool:
+        if self._volume_save_id:
+            GLib.source_remove(self._volume_save_id)
+            self._volume_save_id = 0
+            target, self._volume_target = self._volume_target, None
+            try:
+                self.repo.set_music_volume(target.id, target.music_volume)
+            except sqlite3.Error:
+                if self.window:
+                    self.window.toast("Music volume changed for this session only. Could not save it.")
+        return False
 
     def update_hold(self) -> None:
         """Stay alive without a window only while the user wants it and something is pending."""
@@ -255,6 +281,7 @@ class ProductimeApp(Adw.Application):
         if not self._services_open:
             return
         self._services_open = False
+        self._flush_music_volume()
         self.scheduler.unsubscribe(self._on_scheduler_changed)
         if self._held:
             self.release()

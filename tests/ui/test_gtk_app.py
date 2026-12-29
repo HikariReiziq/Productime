@@ -1189,6 +1189,64 @@ class TargetFlowTests(GtkAppTestCase):
         self.scheduler.complete_subtask()
         self.assertFalse(player.has_pipeline)
 
+    def test_live_music_slider_updates_only_this_song_and_saves_once(self):
+        song = str(make_wav(self.tmp / "song.wav", seconds=2))
+        target = self.repo.create_target(short_target(music_path=song, music_volume=65))
+        other = self.repo.create_target(short_target(music_path=song, music_volume=80))
+        today = self.go("today")
+        today.start_target(target.id)
+        player = self.app.audio._music
+        self.assertTrue(pump_until(lambda: player.state == "playing"))
+        pipeline = player._pipeline
+        slider = today.focus_view.music_volume
+        self.assertTrue(slider.get_mapped())
+        self.assertEqual(slider.get_value(), 65)
+        with mock.patch.object(self.repo, "set_music_volume", wraps=self.repo.set_music_volume) as save:
+            for value in (50, 30, 0, 15):
+                slider.set_value(value)
+                self.assertAlmostEqual(pipeline.get_by_name("gain").get_property("volume"), value / 100)
+            save.assert_not_called()
+            pump(0.45)
+            save.assert_called_once_with(target.id, 15)
+        self.assertIs(player._pipeline, pipeline)
+        self.assertEqual(self.app.audio.volume, 100)
+        self.assertEqual(self.repo.get_target(target.id).music_volume, 15)
+        self.assertEqual(self.repo.get_target(other.id).music_volume, 80)
+        self.scheduler.pause_session()
+        slider.set_value(20)
+        self.scheduler.resume_session()
+        self.assertIs(player._pipeline, pipeline)
+        self.assertAlmostEqual(pipeline.get_by_name("gain").get_property("volume"), 0.2)
+        self.scheduler.complete_subtask()
+        slider.set_value(10)
+        self.assertFalse(player.has_pipeline)
+        self.scheduler.start_next_batch()
+        self.assertAlmostEqual(player._volume_control.get_property("volume"), 0.1)
+        slider.set_value(35)
+        self.scheduler.quit_session()
+        today.start_target(target.id)
+        self.assertEqual(slider.get_value(), 35)
+        slider.set_value(25)
+        self.close_app()
+        self.launch()
+        self.assertEqual(self.scheduler.session.target.music_volume, 25)
+        self.assertTrue(self.scheduler.session.state.paused)
+
+    def test_slider_hides_without_music_and_reports_write_failure(self):
+        today = self.go("today")
+        today.start_target(self.repo.create_target(short_target()).id)
+        self.assertFalse(today.focus_view.music_volume.get_mapped())
+        self.scheduler.quit_session()
+        song = str(make_wav(self.tmp / "song.wav"))
+        target = self.repo.create_target(short_target(music_path=song))
+        today.start_target(target.id)
+        with mock.patch.object(self.repo, "set_music_volume", side_effect=sqlite3.OperationalError("busy")):
+            today.focus_view.music_volume.set_value(5)
+            pump(0.45)
+        self.assertIn("Could not save", self.window.last_toast)
+        self.assertEqual(self.scheduler.session.target.music_volume, 5)
+        self.assertEqual(self.repo.get_target(target.id).music_volume, 40)
+
     def test_final_break_stays_at_zero_until_confirmed(self):
         target = self.repo.create_target(short_target())
         self.go("today").start_target(target.id)
@@ -1513,6 +1571,45 @@ class TargetFlowTests(GtkAppTestCase):
         self.assertEqual(today.hero_time.get_text(), "00:00:35")
         self.click(today.hero_button)
         self.assertEqual(self.phase, TargetPhase.WORKING)
+
+
+class TimelineSizingTests(GtkAppTestCase):
+    window_size = (1024, 900)
+
+    def check_modes(self, timeline):
+        def bounds(widget):
+            ok, rect = widget.compute_bounds(self.window)
+            self.assertTrue(ok)
+            return rect.get_x(), rect.get_y(), rect.get_width(), rect.get_height()
+
+        group = timeline.mode_group
+        widgets = (timeline, group.button_for("duration"), group.button_for("clock"), timeline.rows)
+        for width in (1024, 420, 1440, 1920):
+            self.window.set_default_size(width, 900)
+            pump(0.3)
+            original = list(map(bounds, widgets))
+            for mode in ("clock", "duration"):
+                self.choose(group, mode)
+                pump(0.25)
+                self.assertEqual(list(map(bounds, widgets)), original, (width, mode))
+                self.assertEqual("ends" in timeline.total_text, mode == "clock")
+                self.assertFalse(timeline.total_label.get_layout().is_ellipsized())
+            needed = timeline.get_first_child().measure(Gtk.Orientation.HORIZONTAL, -1).natural
+            stacked = bounds(group)[1] > bounds(timeline.total_label)[1]
+            self.assertEqual(stacked, timeline.get_width() < needed)
+
+    @mock.patch.object(vertical_timeline, "desktop_uses_24h", return_value=False)
+    def test_paused_focus_keeps_buttons_and_rows_in_place(self, _clock_format):
+        today = self.window.view("today")
+        today.start_target(self.repo.create_target(EXAMPLE_1).id)
+        self.scheduler.pause_session()
+        self.check_modes(today.focus_view.timeline)
+
+    @mock.patch.object(vertical_timeline, "desktop_uses_24h", return_value=True)
+    def test_editor_keeps_buttons_and_rows_in_place(self, _clock_format):
+        _today, editor = self.open_editor("today")
+        editor.hours_spin.set_value(2)
+        self.check_modes(editor.timeline)
 
 
 class TimelineClockTests(GtkAppTestCase):
@@ -2801,6 +2898,21 @@ class ReportAndBackupTests(GtkAppTestCase):
 
 
 class BackgroundTests(GtkAppTestCase):
+    def test_lightweight_short_break_bell_keeps_the_window_hidden(self):
+        self.repo.set_pref("lightweight_mode", "1")
+        self.app.apply_effects()
+        self.scheduler.start_target(self.repo.create_target(short_target()).id)
+        self.scheduler.complete_subtask()
+        self.window.close()
+        pump(0.2)
+        self.clock.advance(30)
+        self.scheduler.poll()
+        self.assertFalse(self.app.audio.interaction_sounds)
+        self.assertTrue(pump_until(lambda: self.app.audio._cue.state == "playing"))
+        self.assertFalse(self.window.get_visible())
+        self.scheduler.pause_session()
+        self.assertFalse(self.app.audio._cue.has_pipeline)
+
     def test_closing_with_a_running_timer_hides_the_window_and_expiry_brings_it_back(self):
         timer = self.repo.create_timer(timer_draft(duration_seconds=30, sound_id="bundled-community"))
         self.scheduler.start_timer(timer.id)

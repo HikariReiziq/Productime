@@ -172,6 +172,11 @@ class VerticalTimeline(Gtk.Box):
         self.change_duration = Transition(self.total_label)
         self.total_label.set_halign(Gtk.Align.START)
         self.total_label.set_valign(Gtk.Align.CENTER)
+        # Reserve the longest clock caption in both modes, even before the first switch.
+        self._total_slot = Gtk.Stack(valign=Gtk.Align.CENTER)
+        self._total_slot.add_child(self.total_label)
+        self._clock_size = text_label("", "total-badge", "numeric")
+        self._total_slot.add_child(self._clock_size)
         self.mode_group = ChoiceGroup(
             [
                 ("duration", "Duration", None, "Show minutes from the start of the plan"),
@@ -186,7 +191,7 @@ class VerticalTimeline(Gtk.Box):
         self.message_label = text_label("", "secondary", wrap=True)
         self.message_label.set_visible(False)
         self.rows = vbox(0)
-        self.append(wrap_row(self.total_label, self.mode_group, spacing=8, spread=True))
+        self.append(wrap_row(self._total_slot, self.mode_group, spacing=8, spread=True))
         self.append(self.message_label)
         self.append(self.rows)
         self.connect("map", lambda _w: self._on_map())
@@ -258,6 +263,9 @@ class VerticalTimeline(Gtk.Box):
             kind, title, _old, state = self._entries[index]
             self._entries[index] = (kind, title, text, state)
         total = f"Total Timeline: {format_hm(self._total_minutes)}"
+        if self._origin is not None:
+            longest = "00:00" if twenty_four else "12:00 AM"
+            self._clock_size.set_text(f"{total}, ends {longest}")
         if origin is not None:
             total += f", ends {format_clock(origin + timedelta(minutes=self._total_minutes), twenty_four)}"
         self.total_label.set_text(total)
@@ -279,7 +287,7 @@ class VerticalTimeline(Gtk.Box):
         for row, *_ in self._parts.values():
             self.rows.remove(row)
         self._parts.clear()
-        self.total_label.set_visible(False)
+        self._total_slot.set_visible(False)
         self.message_label.set_text(text)
         self.message_label.set_visible(True)
 
@@ -296,7 +304,7 @@ class VerticalTimeline(Gtk.Box):
         completed: Collection[int] = (),
     ) -> None:
         self.message_label.set_visible(False)
-        self.total_label.set_visible(True)
+        self._total_slot.set_visible(True)
         total_minutes = target_engine.total_minutes(slots)
         if self._total_minutes and self._total_minutes != total_minutes:
             self.change_duration.play(200, lambda t: self.total_label.set_opacity(0.5 + 0.5 * t))

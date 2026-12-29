@@ -147,3 +147,19 @@ files are for analysis. **Save Backup** and **Restore Backup** still handle reco
 Both source and archive runs passed **487 tests** each. The new checks cover cancellation
 before reading any reports, exporting fresh data for a previously selected month and
 preserving an existing file if the database cannot be read.
+
+## 29 December 2026 · Target timeline and audio
+
+Switching from **Duration** to **Clock** could move the buttons and push the batch list down.
+In a 1024 px test window, one button grew from 97 to 205 px and the rows moved 37 px.
+The editor and focus view now reserve room for the finish time in both modes. The controls
+move to a second line together when the panel needs more space.
+
+**Music volume** below the focus controls adjusts the current song without restarting it.
+The level is saved for that target. Five soft ticks count down the last seconds of each
+focus batch and short break. A single bell marks 30 seconds left in a short break.
+The [demo](docs/previews/productime-demo.mp4) includes both sounds.
+
+The source checkout and a clean extraction of the Fedora archive each passed **498 tests**
+(148 unit, 186 integration and 164 native GTK). Local package checks covered SHA-256,
+the per-user install, update and removal cycle, and a relocated RPM install and removal.

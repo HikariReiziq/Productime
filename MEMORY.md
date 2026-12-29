@@ -65,6 +65,9 @@ flowchart TD
 - In the UI, active work is blue and active rest is green. Completed rows have a green check.
   Future rows and the editor preview stay grey. During pause the ring, timeline, status,
   header and target card agree. The internal `today` key still opens **Target**.
+- Keep the timeline header sized for the longest finish time in both modes. Its panel can be
+  narrow even on a wide desktop. Check button and row positions in both the editor and focus
+  view with `TimelineSizingTests` before changing the shared layout.
 
 ## Report rules
 
@@ -134,6 +137,13 @@ targets on every press.
 - Use GStreamer for sound. Focus music loops only while working and yields to alerts.
   Lightweight mode disables decorative motion and interaction sounds. It preserves the
   user's alert and music settings. Global mute also silences alerts.
+- The live music slider updates the session and GStreamer gain immediately. Coalesce changes
+  for 300 ms and flush at transitions and shutdown. Update only `target_music.volume`.
+  Saving a complete target draft would replace the running batches.
+- Schedule Target cues from remaining boot time, including when the window is hidden.
+  Work, extra work and short breaks tick at 5 through 1 seconds. Short breaks also ring
+  once at 30 seconds. Skip missed seconds after suspend. Cues use alert volume and their
+  own short-lived PCM pipeline so a quiet song or disabled interaction sounds cannot mute them.
 - GTK callbacks can keep removed widgets alive. Test both the dialog and its Pio badge after
   closing. The tour should follow the actual navigation buttons without constructing every
   mode or discarding drafts.
